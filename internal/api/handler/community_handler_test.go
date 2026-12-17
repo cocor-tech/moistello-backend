@@ -142,6 +142,80 @@ func TestCommunityHandler_Join(t *testing.T) {
 	repo.AssertExpectations(t)
 }
 
+func TestCommunityHandler_Delete_Success(t *testing.T) {
+	repo := new(communityMocks.Repository)
+	svc := community.NewService(repo, nil)
+	cid, uid := uuid.New(), uuid.New()
+	repo.On("FindByID", mock.Anything, cid).Return(&community.Community{ID: cid, OwnerID: uid}, nil)
+	repo.On("Delete", mock.Anything, cid).Return(nil)
+
+	h := handler.NewCommunityHandler(svc)
+	r := setupCommunityRouter(h, uid.String())
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("DELETE", "/communities/"+cid.String(), nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"success":true`)
+	repo.AssertExpectations(t)
+}
+
+func TestCommunityHandler_Delete_Error(t *testing.T) {
+	repo := new(communityMocks.Repository)
+	svc := community.NewService(repo, nil)
+	cid, uid := uuid.New(), uuid.New()
+	repo.On("FindByID", mock.Anything, cid).Return(&community.Community{ID: cid, OwnerID: uuid.New()}, nil)
+
+	h := handler.NewCommunityHandler(svc)
+	r := setupCommunityRouter(h, uid.String())
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("DELETE", "/communities/"+cid.String(), nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	repo.AssertExpectations(t)
+	repo.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+}
+
+func TestCommunityHandler_Leave_Success(t *testing.T) {
+	repo := new(communityMocks.Repository)
+	svc := community.NewService(repo, nil)
+	cid, uid := uuid.New(), uuid.New()
+	repo.On("FindByID", mock.Anything, cid).Return(&community.Community{ID: cid, OwnerID: uuid.New()}, nil)
+	repo.On("RemoveMember", mock.Anything, cid, uid).Return(nil)
+
+	h := handler.NewCommunityHandler(svc)
+	r := setupCommunityRouter(h, uid.String())
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/communities/"+cid.String()+"/leave", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"success":true`)
+	repo.AssertExpectations(t)
+}
+
+func TestCommunityHandler_Leave_OwnerError(t *testing.T) {
+	repo := new(communityMocks.Repository)
+	svc := community.NewService(repo, nil)
+	cid, uid := uuid.New(), uuid.New()
+	repo.On("FindByID", mock.Anything, cid).Return(&community.Community{ID: cid, OwnerID: uid}, nil)
+
+	h := handler.NewCommunityHandler(svc)
+	r := setupCommunityRouter(h, uid.String())
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/communities/"+cid.String()+"/leave", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	repo.AssertExpectations(t)
+	repo.AssertNotCalled(t, "RemoveMember", mock.Anything, mock.Anything, mock.Anything)
+}
+
 func TestCommunityHandler_Update_Owner(t *testing.T) {
 	repo := new(communityMocks.Repository)
 	svc := community.NewService(repo, nil)
