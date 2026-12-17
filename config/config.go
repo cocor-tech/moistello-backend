@@ -557,8 +557,8 @@ func Load(path string) (*Config, error) {
 	cfg.Security.WalletPepper = collectRequiredString(&errs, "security.wallet_pepper", cfg.Security.WalletPepper, "set MOISTELLO_WALLET_PEPPER")
 	cfg.Security.EncryptionKey = collectRequiredString(&errs, "security.encryption_key", cfg.Security.EncryptionKey, "set ENCRYPTION_KEY")
 
-	cfg.Auth.JWTPrivateKeyPEM = collectRequiredText(&errs, cfg.Auth.JWTPrivateKeyPEM, cfg.Auth.JWTPrivateKeyPath, "auth.jwt_private_key_pem", "auth.jwt_private_key_path")
-	cfg.Auth.JWTPublicKeyPEM = collectRequiredText(&errs, cfg.Auth.JWTPublicKeyPEM, cfg.Auth.JWTPublicKeyPath, "auth.jwt_public_key_pem", "auth.jwt_public_key_path")
+	cfg.Auth.JWTPrivateKeyPEM = CollectRequiredText(&errs, cfg.Auth.JWTPrivateKeyPEM, cfg.Auth.JWTPrivateKeyPath, "auth.jwt_private_key_pem", "auth.jwt_private_key_path")
+	cfg.Auth.JWTPublicKeyPEM = CollectRequiredText(&errs, cfg.Auth.JWTPublicKeyPEM, cfg.Auth.JWTPublicKeyPath, "auth.jwt_public_key_pem", "auth.jwt_public_key_path")
 	if cfg.Auth.JWTPreviousPrivateKeyPEM == "" && cfg.Auth.JWTPreviousPrivateKeyPath != "" {
 		if content, err := readConfiguredFile(cfg.Auth.JWTPreviousPrivateKeyPath); err == nil {
 			cfg.Auth.JWTPreviousPrivateKeyPEM = string(content)
@@ -689,7 +689,7 @@ func collectRequiredString(errs *[]string, field, value, hint string) string {
 	return val
 }
 
-func collectRequiredText(errs *[]string, current, path, field, pathField string) string {
+func CollectRequiredText(errs *[]string, current, path, field, pathField string) string {
 	if strings.TrimSpace(current) != "" {
 		return strings.TrimSpace(current)
 	}
