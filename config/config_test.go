@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"encoding/hex"
+	"os"
 	"testing"
 	"time"
 
@@ -121,4 +122,75 @@ func TestValidateOffline_Succeeds(t *testing.T) {
 
 	err = cfg.ValidateOffline()
 	require.NoError(t, err)
+}
+
+func TestStellarConfig_String_WithSecretKey(t *testing.T) {
+	cfg := config.StellarConfig{
+		MasterSecretKey: "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	}
+	result := cfg.String()
+	require.Equal(t, "{... redacted ...}", result)
+}
+
+func TestStellarConfig_String_WithoutSecretKey(t *testing.T) {
+	cfg := config.StellarConfig{
+		MasterSecretKey: "",
+	}
+	result := cfg.String()
+	require.Equal(t, "{...}", result)
+}
+
+func TestCollectRequiredText_ReturnsCurrentValue(t *testing.T) {
+	errs := []string{}
+	result := config.CollectRequiredText(&errs, "current-value", "", "field-name", "path-field-name")
+	require.Equal(t, "current-value", result)
+	require.Empty(t, errs)
+}
+
+func TestCollectRequiredText_MissingBothCurrentAndPath(t *testing.T) {
+	errs := []string{}
+	result := config.CollectRequiredText(&errs, "", "", "jwt_private_key_pem", "jwt_private_key_path")
+	require.Equal(t, "", result)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], "jwt_private_key_pem is required")
+	require.Contains(t, errs[0], "jwt_private_key_path")
+}
+
+func TestCollectRequiredText_ReadsFromPath(t *testing.T) {
+	dir := t.TempDir()
+	testFile := dir + "/test-key.pem"
+	err := os.WriteFile(testFile, []byte("test-content"), 0600)
+	require.NoError(t, err)
+
+	errs := []string{}
+	result := config.CollectRequiredText(&errs, "", testFile, "jwt_private_key_pem", "jwt_private_key_path")
+	require.Equal(t, "test-content", result)
+	require.Empty(t, errs)
+}
+
+func TestCollectRequiredText_FileReadError(t *testing.T) {
+	errs := []string{}
+	result := config.CollectRequiredText(&errs, "", "/nonexistent/path/file.pem", "jwt_private_key_pem", "jwt_private_key_path")
+	require.Equal(t, "", result)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], "reading jwt_private_key_pem")
+}
+
+func TestCollectRequiredText_TrimsCurrent(t *testing.T) {
+	errs := []string{}
+	result := config.CollectRequiredText(&errs, "  current-value  ", "", "field-name", "path-field-name")
+	require.Equal(t, "current-value", result)
+	require.Empty(t, errs)
+}
+
+func TestCollectRequiredText_TrimsPath(t *testing.T) {
+	dir := t.TempDir()
+	testFile := dir + "/test-key.pem"
+	err := os.WriteFile(testFile, []byte("test-content"), 0600)
+	require.NoError(t, err)
+
+	errs := []string{}
+	result := config.CollectRequiredText(&errs, "", "  "+testFile+"  ", "jwt_private_key_pem", "jwt_private_key_path")
+	require.Equal(t, "test-content", result)
+	require.Empty(t, errs)
 }
