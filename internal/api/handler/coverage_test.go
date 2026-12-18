@@ -123,3 +123,8 @@ func TestCoverageHandlers_ServiceErrors(t *testing.T) {
 		repo.AssertExpectations(t)
 	})
 }
+
+func TestNewConsentHandler(t *testing.T) {
+	h := handler.NewConsentHandler(nil)
+	require.NotNil(t, h)
+}
