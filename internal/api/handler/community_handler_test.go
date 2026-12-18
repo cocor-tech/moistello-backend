@@ -37,6 +37,7 @@ func setupCommunityRouter(h *handler.CommunityHandler, userID string) *gin.Engin
 	r.GET("/communities/:id/members", h.GetMembers)
 	r.GET("/communities/:id/membership", h.IsMember)
 	r.POST("/communities/:id/announcements", h.CreateAnnouncement)
+	r.GET("/communities/:id/announcements", h.GetAnnouncements)
 	r.POST("/communities/:id/announcements/:announcementId/like", h.LikeAnnouncement)
 	r.PATCH("/communities/:id/announcements/:announcementId/pin", h.PinAnnouncement)
 	r.DELETE("/communities/:id/members/:memberId", h.RemoveMember)
@@ -368,4 +369,36 @@ func TestCommunityHandler_TransferOwnership(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	repo.AssertExpectations(t)
+}
+
+type communityTestCase struct {
+	name     string
+	method   string
+	path     string
+	body     string
+	setup    func(*communityMocks.Repository)
+	wantCode int
+	wantBody string
+}
+
+func runCommunityTestCases(t *testing.T, uid uuid.UUID, tests []communityTestCase) {
+	t.Helper()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := new(communityMocks.Repository)
+			if tc.setup != nil {
+				tc.setup(repo)
+			}
+			r := setupCommunityRouter(handler.NewCommunityHandler(community.NewService(repo, nil)), uid.String())
+			w := httptest.NewRecorder()
+			req, _ := http.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			assert.Equal(t, tc.wantCode, w.Code)
+			if tc.wantBody != "" {
+				assert.Contains(t, w.Body.String(), tc.wantBody)
+			}
+			repo.AssertExpectations(t)
+		})
+	}
 }
