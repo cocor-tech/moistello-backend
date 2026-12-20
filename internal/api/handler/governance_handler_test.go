@@ -258,3 +258,41 @@ func TestGovernanceHandler_CancelProposal(t *testing.T) {
 		})
 	}
 }
+
+func TestGovernanceHandler_Health(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{
+			name: "happy path returns ok status",
+			path: "/governance/health",
+		},
+		{
+			name: "unexpected query parameters keep response stable",
+			path: "/governance/health?verbose=true&check=all",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewGovernanceHandler(nil)
+
+			r := gin.New()
+			r.GET("/governance/health", h.Health)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, map[string]string{"status": "ok"}, body)
+		})
+	}
+}
