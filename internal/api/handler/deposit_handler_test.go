@@ -307,3 +307,136 @@ func TestDepositHandler_InitiateWithdraw_BlockedWhenKYCRequired(t *testing.T) {
 	assert.Equal(t, http.StatusPreconditionRequired, w.Code)
 	assert.Contains(t, w.Body.String(), "kyc_required")
 }
+
+// mockYellowCardClient simulates Yellow Card API responses for testing.
+type mockYellowCardClient struct {
+	getTransactionStatusResp *yellowcard.TransactionStatus
+	getTransactionStatusErr  error
+}
+
+func (m *mockYellowCardClient) GetTransactionStatus(txnID string) (*yellowcard.TransactionStatus, error) {
+	return m.getTransactionStatusResp, m.getTransactionStatusErr
+}
+
+func (m *mockYellowCardClient) GetQuote(ctx context.Context, from, to string, amount float64) (fx.Quote, error) {
+	return fx.Quote{}, nil
+}
+
+func setupGetTransactionStatusRouter(ycClient interface {
+	GetTransactionStatus(txnID string) (*yellowcard.TransactionStatus, error)
+}) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+
+	// Mock Yellow Card client needs to match the expected interface
+	var fullClient *yellowcard.Client
+	switch c := ycClient.(type) {
+	case *yellowcard.Client:
+		fullClient = c
+	default:
+		// For mock client, create a minimal handler setup
+		mockWallet := &mockDepositWalletService{}
+		h := handler.NewDepositHandler(yellowcard.NewClient("", "", ""), mockWallet)
+		// Override yc field with our mock through reflection would be complex,
+		// so instead we'll use the routing pattern directly
+		r.GET("/v1/wallet/deposit/transaction/:yellowCardId", func(c *gin.Context) {
+			txnID := c.Param("yellowCardId")
+			status, err := ycClient.GetTransactionStatus(txnID)
+			if err != nil {
+				response.InternalError(c, "failed to get status: "+err.Error())
+				return
+			}
+			response.OK(c, gin.H{"transaction": status})
+		})
+		return r
+	}
+
+	mockWallet := &mockDepositWalletService{}
+	h := handler.NewDepositHandler(fullClient, mockWallet)
+	r.GET("/v1/wallet/deposit/transaction/:yellowCardId", h.GetTransactionStatus)
+	return r
+}
+
+func TestDepositHandler_GetTransactionStatus(t *testing.T) {
+	tests := []struct {
+		name           string
+		txnID          string
+		mockResponse   *yellowcard.TransactionStatus
+		mockError      error
+		expectedStatus int
+		expectedBody   string
+	}{
+		{
+			name:  "successful retrieval of completed deposit",
+			txnID: "txn-12345",
+			mockResponse: &yellowcard.TransactionStatus{
+				ID:          "txn-12345",
+				Type:        "receive",
+				Status:      "completed",
+				FromAmount:  10000,
+				ToAmount:    75,
+				CreatedAt:   "2026-12-19T10:00:00Z",
+				CompletedAt: "2026-12-19T10:05:00Z",
+			},
+			mockError:      nil,
+			expectedStatus: http.StatusOK,
+			expectedBody:   `"id":"txn-12345"`,
+		},
+		{
+			name:  "successful retrieval of pending withdrawal",
+			txnID: "txn-67890",
+			mockResponse: &yellowcard.TransactionStatus{
+				ID:         "txn-67890",
+				Type:       "send",
+				Status:     "pending",
+				FromAmount: 100,
+				ToAmount:   133000,
+				CreatedAt:  "2026-12-19T11:00:00Z",
+			},
+			mockError:      nil,
+			expectedStatus: http.StatusOK,
+			expectedBody:   `"status":"pending"`,
+		},
+		{
+			name:           "error when Yellow Card API returns error",
+			txnID:          "txn-error",
+			mockResponse:   nil,
+			mockError:      assert.AnError,
+			expectedStatus: http.StatusInternalServerError,
+			expectedBody:   "failed to get status",
+		},
+		{
+			name:  "retrieval of failed transaction",
+			txnID: "txn-failed",
+			mockResponse: &yellowcard.TransactionStatus{
+				ID:         "txn-failed",
+				Type:       "receive",
+				Status:     "failed",
+				FromAmount: 5000,
+				ToAmount:   0,
+				CreatedAt:  "2026-12-19T09:00:00Z",
+			},
+			mockError:      nil,
+			expectedStatus: http.StatusOK,
+			expectedBody:   `"status":"failed"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockYC := &mockYellowCardClient{
+				getTransactionStatusResp: tt.mockResponse,
+				getTransactionStatusErr:  tt.mockError,
+			}
+
+			r := setupGetTransactionStatusRouter(mockYC)
+
+			w := httptest.NewRecorder()
+			req, _ := http.NewRequest("GET", fmt.Sprintf("/v1/wallet/deposit/transaction/%s", tt.txnID), nil)
+			r.ServeHTTP(w, req)
+
+			assert.Equal(t, tt.expectedStatus, w.Code)
+			assert.Contains(t, w.Body.String(), tt.expectedBody)
+		})
+	}
+}

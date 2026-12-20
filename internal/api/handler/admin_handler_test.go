@@ -413,4 +413,79 @@ func TestAdminHandler_InspectCircleState(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		repo.AssertExpectations(t)
 	})
+func setupRestoreUserRouter(repo user.Repository) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+	r := gin.New()
+	r.POST("/admin/users/:id/restore", h.RestoreUser)
+	return r
+}
+
+func TestAdminHandler_RestoreUser_Success(t *testing.T) {
+	repo := new(userMocks.Repository)
+	id := uuid.New()
+	repo.On("Restore", mock.Anything, id).Return(nil)
+	r := setupRestoreUserRouter(repo)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/admin/users/"+id.String()+"/restore", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"restored":true`)
+	repo.AssertExpectations(t)
+}
+
+func TestAdminHandler_RestoreUser_InvalidID(t *testing.T) {
+	repo := new(userMocks.Repository)
+	r := setupRestoreUserRouter(repo)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/admin/users/not-a-uuid/restore", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	repo.AssertNotCalled(t, "Restore", mock.Anything, mock.Anything)
+}
+
+func TestAdminHandler_RestoreUser_NotFound(t *testing.T) {
+	repo := new(userMocks.Repository)
+	id := uuid.New()
+	repo.On("Restore", mock.Anything, id).Return(user.ErrUserNotFound)
+	r := setupRestoreUserRouter(repo)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/admin/users/"+id.String()+"/restore", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	repo.AssertExpectations(t)
+}
+
+func TestAdminHandler_RestoreUser_NotDeleted(t *testing.T) {
+	repo := new(userMocks.Repository)
+	id := uuid.New()
+	repo.On("Restore", mock.Anything, id).Return(user.ErrUserNotDeleted)
+	r := setupRestoreUserRouter(repo)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/admin/users/"+id.String()+"/restore", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusConflict, w.Code)
+	repo.AssertExpectations(t)
+}
+
+func TestAdminHandler_RestoreUser_InternalError(t *testing.T) {
+	repo := new(userMocks.Repository)
+	id := uuid.New()
+	repo.On("Restore", mock.Anything, id).Return(assert.AnError)
+	r := setupRestoreUserRouter(repo)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/admin/users/"+id.String()+"/restore", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	repo.AssertExpectations(t)
 }
