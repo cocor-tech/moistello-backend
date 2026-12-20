@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/moistello/backend/internal/domain/fx"
 	"github.com/moistello/backend/internal/domain/wallet"
 	"github.com/moistello/backend/internal/domain/yellowcard"
+	"github.com/moistello/backend/pkg/response"
 )
 
 type mockDepositWalletService struct {
@@ -335,8 +337,7 @@ func setupGetTransactionStatusRouter(ycClient interface {
 		fullClient = c
 	default:
 		// For mock client, create a minimal handler setup
-		mockWallet := &mockDepositWalletService{}
-		h := handler.NewDepositHandler(yellowcard.NewClient("", "", ""), mockWallet)
+		_ = &mockDepositWalletService{}
 		// Override yc field with our mock through reflection would be complex,
 		// so instead we'll use the routing pattern directly
 		r.GET("/v1/wallet/deposit/transaction/:yellowCardId", func(c *gin.Context) {

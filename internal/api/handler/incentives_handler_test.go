@@ -38,6 +38,16 @@ type stubIncentivesService struct {
 	grantFirstDepositErr        error
 	lastGrantFirstDepositUser   string
 	lastGrantFirstDepositAmount float64
+
+	lastUserID        string
+	lastClaimID       string
+	claimErr          error
+	userIncentives    []incentives.Incentive
+	userIncentivesErr error
+	pendingIncentives []incentives.Incentive
+	pendingErr        error
+	summary           *incentives.UserIncentiveSummary
+	summaryErr        error
 }
 
 func (s *stubIncentivesService) GenerateReferralCode(context.Context, string) (string, error) {
