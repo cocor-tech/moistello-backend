@@ -1,0 +1,139 @@
+package handler_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/moistello/backend/internal/api/handler"
+	"github.com/moistello/backend/internal/domain/governance"
+)
+
+type stubGovernanceService struct {
+	proposal       *governance.Proposal
+	getErr         error
+	executeErr     error
+	cancelled      bool
+	cancelErr      error
+	lastGetID      string
+	lastCancelID   string
+	lastCancelUser string
+}
+
+func (s *stubGovernanceService) CreateProposal(context.Context, governance.CreateProposalInput) (*governance.Proposal, error) {
+	return nil, nil
+}
+
+func (s *stubGovernanceService) ListProposals(context.Context, int, int) ([]governance.Proposal, int, error) {
+	return nil, 0, nil
+}
+
+func (s *stubGovernanceService) GetProposal(_ context.Context, id string) (*governance.Proposal, error) {
+	s.lastGetID = id
+	return s.proposal, s.getErr
+}
+
+func (s *stubGovernanceService) VoteProposal(context.Context, string, string, bool) error {
+	return nil
+}
+
+func (s *stubGovernanceService) ExecuteProposal(context.Context, string) error {
+	return s.executeErr
+}
+
+func (s *stubGovernanceService) CancelProposal(_ context.Context, proposalID, userID string) (bool, error) {
+	s.lastCancelID = proposalID
+	s.lastCancelUser = userID
+	return s.cancelled, s.cancelErr
+}
+
+func (s *stubGovernanceService) SetExecutor(governance.ProposalExecutor) {}
+
+// respondTimelock is unexported, so tests drive it through ExecuteProposal,
+// which calls it when the service reports the timelock is still active. The
+// cases cover both branches: proposal found and proposal lookup failure.
+func TestGovernanceHandler_ExecuteProposal_Timelock(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	proposalID := uuid.New()
+	executableAt := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	passedProposal := &governance.Proposal{
+		ID:           proposalID,
+		Title:        "Fund the community pool",
+		Status:       governance.ProposalStatusPassed,
+		ExecutableAt: &executableAt,
+	}
+
+	tests := []struct {
+		name             string
+		proposal         *governance.Proposal
+		getErr           error
+		wantStatus       int
+		wantExecutableAt bool
+		wantProposal     bool
+	}{
+		{
+			name:             "timelock active returns 409 with countdown and proposal",
+			proposal:         passedProposal,
+			wantStatus:       http.StatusConflict,
+			wantExecutableAt: true,
+			wantProposal:     true,
+		},
+		{
+			name:       "timelock active with lookup failure returns 409 conflict",
+			getErr:     errors.New("proposal not found"),
+			wantStatus: http.StatusConflict,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubGovernanceService{
+				executeErr: governance.ErrTimelockActive,
+				proposal:   tc.proposal,
+				getErr:     tc.getErr,
+			}
+			h := handler.NewGovernanceHandler(svc)
+
+			r := gin.New()
+			r.POST("/proposals/:id/execute", h.ExecuteProposal)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/proposals/"+proposalID.String()+"/execute", nil)
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, proposalID.String(), svc.lastGetID)
+
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, false, body["success"])
+
+			if tc.wantExecutableAt {
+				assert.Equal(t, governance.ErrTimelockActive.Error(), body["error"])
+				assert.Equal(t, executableAt.Format(time.RFC3339), body["executableAt"])
+			} else {
+				assert.Equal(t, governance.ErrTimelockActive.Error(), body["message"])
+			}
+
+			if tc.wantProposal {
+				prop, ok := body["proposal"].(map[string]any)
+				require.True(t, ok, "response must include the proposal payload")
+				assert.Equal(t, proposalID.String(), prop["id"])
+				assert.Equal(t, passedProposal.Title, prop["title"])
+				assert.Equal(t, string(governance.ProposalStatusPassed), prop["status"])
+			} else {
+				assert.Nil(t, body["proposal"])
+			}
+		})
+	}
+}
