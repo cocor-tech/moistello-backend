@@ -137,3 +137,124 @@ func TestGovernanceHandler_ExecuteProposal_Timelock(t *testing.T) {
 		})
 	}
 }
+
+func TestGovernanceHandler_CancelProposal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	proposalID := uuid.New()
+	userID := uuid.New()
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	passedProposal := &governance.Proposal{
+		ID:                proposalID,
+		Title:             "Fund the community pool",
+		Status:            governance.ProposalStatusPassed,
+		CancellationVotes: 1,
+		CancelledAt:       &now,
+	}
+
+	tests := []struct {
+		name          string
+		cancelled     bool
+		serviceErr    error
+		proposal      *governance.Proposal
+		getErr        error
+		wantStatus    int
+		wantCancelled bool
+		wantProposal  bool
+		wantErrMsg    string
+	}{
+		{
+			name:          "happy path cancels proposal and returns it",
+			cancelled:     true,
+			proposal:      passedProposal,
+			wantStatus:    http.StatusOK,
+			wantCancelled: true,
+			wantProposal:  true,
+		},
+		{
+			name:          "vote counted below threshold returns cancelled false",
+			cancelled:     false,
+			proposal:      passedProposal,
+			wantStatus:    http.StatusOK,
+			wantCancelled: false,
+			wantProposal:  true,
+		},
+		{
+			name:          "lookup failure after cancel still returns success",
+			cancelled:     true,
+			getErr:        errors.New("proposal not found"),
+			wantStatus:    http.StatusOK,
+			wantCancelled: true,
+		},
+		{
+			name:       "proposal not cancellable returns 409",
+			serviceErr: governance.ErrNotCancellable,
+			wantStatus: http.StatusConflict,
+			wantErrMsg: governance.ErrNotCancellable.Error(),
+		},
+		{
+			name:       "invalid input returns 400",
+			serviceErr: errors.New("invalid UUID"),
+			wantStatus: http.StatusBadRequest,
+			wantErrMsg: "invalid UUID",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubGovernanceService{
+				cancelled: tc.cancelled,
+				cancelErr: tc.serviceErr,
+				proposal:  tc.proposal,
+				getErr:    tc.getErr,
+			}
+			h := handler.NewGovernanceHandler(svc)
+
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				c.Set("userID", userID.String())
+				c.Next()
+			})
+			r.POST("/proposals/:id/cancel", h.CancelProposal)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/proposals/"+proposalID.String()+"/cancel", nil)
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, proposalID.String(), svc.lastCancelID)
+			assert.Equal(t, userID.String(), svc.lastCancelUser)
+
+			if tc.wantStatus == http.StatusOK {
+				var resp struct {
+					Success bool `json:"success"`
+					Data    struct {
+						Success   bool `json:"success"`
+						Cancelled bool `json:"cancelled"`
+						Proposal  *struct {
+							ID string `json:"id"`
+						} `json:"proposal"`
+					} `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.True(t, resp.Success)
+				assert.True(t, resp.Data.Success)
+				assert.Equal(t, tc.wantCancelled, resp.Data.Cancelled)
+				if tc.wantProposal {
+					require.NotNil(t, resp.Data.Proposal)
+					assert.Equal(t, proposalID.String(), resp.Data.Proposal.ID)
+				} else {
+					assert.Nil(t, resp.Data.Proposal)
+				}
+			} else {
+				var errResp struct {
+					Success bool   `json:"success"`
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+				assert.False(t, errResp.Success)
+				assert.Equal(t, tc.wantErrMsg, errResp.Message)
+			}
+		})
+	}
+}
