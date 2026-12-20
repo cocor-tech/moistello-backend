@@ -35,7 +35,7 @@ type Simulator struct {
 func NewSimulator(rpcURL string) *Simulator {
 	return &Simulator{
 		rpcURL:     rpcURL,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: NewHTTPClient(30 * time.Second),
 	}
 }
 

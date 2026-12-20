@@ -25,7 +25,7 @@ type Client struct {
 func NewClient(rpcURL string) *Client {
 	return &Client{
 		rpcURL:     rpcURL,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: stellar.NewHTTPClient(30 * time.Second),
 		submitCfg:  DefaultSubmitConfig(),
 		pollCfg:    DefaultPollConfig(),
 		backoff:    stellar.DefaultBackoffConfig(),
