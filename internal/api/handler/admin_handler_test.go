@@ -16,6 +16,9 @@ import (
 
 	"github.com/moistello/backend/internal/api/handler"
 	"github.com/moistello/backend/internal/domain/admin"
+	"github.com/moistello/backend/internal/domain/audit"
+	"github.com/moistello/backend/internal/domain/circle"
+	circleMocks "github.com/moistello/backend/internal/domain/circle/mocks"
 	"github.com/moistello/backend/internal/domain/featureflag"
 	ffmocks "github.com/moistello/backend/internal/domain/featureflag/mocks"
 	"github.com/moistello/backend/internal/domain/user"
@@ -195,6 +198,221 @@ func TestAdminHandler_DeleteFeatureFlag(t *testing.T) {
 	repo.AssertExpectations(t)
 }
 
+func TestAdminHandler_ListUsers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("returns users and pagination", func(t *testing.T) {
+		repo := new(userMocks.Repository)
+		filter := user.UserFilter{Search: "alice", Page: 2, Limit: 10}
+		repo.On("List", mock.Anything, filter).Return([]user.User{{ID: uuid.New(), WalletAddress: "GALICE"}}, nil)
+		repo.On("Count", mock.Anything, filter).Return(1, nil)
+
+		h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/users", h.ListUsers)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/users?search=alice&page=2&limit=10", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), "GALICE")
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("list repository error", func(t *testing.T) {
+		repo := new(userMocks.Repository)
+		filter := user.UserFilter{Page: 1, Limit: 20}
+		repo.On("List", mock.Anything, filter).Return(nil, apperrors.ErrInternal)
+
+		h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/users", h.ListUsers)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/users", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("count repository error", func(t *testing.T) {
+		repo := new(userMocks.Repository)
+		filter := user.UserFilter{Page: 1, Limit: 20}
+		repo.On("List", mock.Anything, filter).Return([]user.User{}, nil)
+		repo.On("Count", mock.Anything, filter).Return(0, apperrors.ErrInternal)
+
+		h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/users", h.ListUsers)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/users", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		repo.AssertExpectations(t)
+	})
+}
+
+func TestAdminHandler_ListDeletedUsers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("returns deleted users and pagination", func(t *testing.T) {
+		repo := new(userMocks.Repository)
+		filter := user.UserFilter{Search: "bob", Page: 2, Limit: 10}
+		repo.On("ListDeleted", mock.Anything, filter).Return([]user.User{{ID: uuid.New(), WalletAddress: "GBOB"}}, nil)
+		repo.On("CountDeleted", mock.Anything, filter).Return(1, nil)
+
+		h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/users/deleted", h.ListDeletedUsers)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/users/deleted?search=bob&page=2&limit=10", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), "GBOB")
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("list repository error", func(t *testing.T) {
+		repo := new(userMocks.Repository)
+		filter := user.UserFilter{Page: 1, Limit: 20}
+		repo.On("ListDeleted", mock.Anything, filter).Return(nil, apperrors.ErrInternal)
+
+		h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/users/deleted", h.ListDeletedUsers)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/users/deleted", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("count repository error", func(t *testing.T) {
+		repo := new(userMocks.Repository)
+		filter := user.UserFilter{Page: 1, Limit: 20}
+		repo.On("ListDeleted", mock.Anything, filter).Return([]user.User{}, nil)
+		repo.On("CountDeleted", mock.Anything, filter).Return(0, apperrors.ErrInternal)
+
+		h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/users/deleted", h.ListDeletedUsers)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/users/deleted", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		repo.AssertExpectations(t)
+	})
+}
+
+type inspectAuditRepo struct {
+	logged *audit.AuditEntry
+}
+
+func (r *inspectAuditRepo) Log(_ context.Context, entry *audit.AuditEntry) error {
+	r.logged = entry
+	return nil
+}
+
+func (r *inspectAuditRepo) List(context.Context, audit.ListFilter, int, int) ([]audit.AuditEntry, int, error) {
+	return nil, 0, nil
+}
+
+func TestAdminHandler_InspectCircleState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("requires admin access", func(t *testing.T) {
+		h := handler.NewAdminHandler(nil, nil, nil, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/circles/:id/inspect", h.InspectCircleState)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/circles/"+uuid.NewString()+"/inspect", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusForbidden, w.Code)
+	})
+
+	t.Run("returns circle state and logs inspection", func(t *testing.T) {
+		repo := new(circleMocks.Repository)
+		svc := circle.NewService(repo, nil, circle.Dependencies{})
+		circleID := uuid.New()
+		adminID := uuid.New()
+		circ := &circle.Circle{ID: circleID, Name: "Community Circle", Status: circle.CircleStatusActive, CurrentRound: 3}
+		members := []circle.CircleMember{{CircleID: circleID, UserID: adminID, Status: circle.MemberStatusActive}}
+		repo.On("FindByID", mock.Anything, circleID).Return(circ, nil)
+		repo.On("GetMembers", mock.Anything, circleID).Return(members, nil)
+		auditRepo := &inspectAuditRepo{}
+
+		h := handler.NewAdminHandler(nil, nil, svc, auditRepo, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/circles/:id/inspect", func(c *gin.Context) {
+			c.Set("role", "admin")
+			c.Set("userID", adminID.String())
+			h.InspectCircleState(c)
+		})
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/circles/"+circleID.String()+"/inspect", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), "Community Circle")
+		require.NotNil(t, auditRepo.logged)
+		assert.Equal(t, "admin.circle.inspect", auditRepo.logged.Action)
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("circle not found", func(t *testing.T) {
+		repo := new(circleMocks.Repository)
+		svc := circle.NewService(repo, nil, circle.Dependencies{})
+		circleID := uuid.New()
+		repo.On("FindByID", mock.Anything, circleID).Return(nil, circle.ErrCircleNotFound)
+
+		h := handler.NewAdminHandler(nil, nil, svc, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/circles/:id/inspect", func(c *gin.Context) {
+			c.Set("role", "admin")
+			h.InspectCircleState(c)
+		})
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/circles/"+circleID.String()+"/inspect", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("circle lookup failure", func(t *testing.T) {
+		repo := new(circleMocks.Repository)
+		svc := circle.NewService(repo, nil, circle.Dependencies{})
+		circleID := uuid.New()
+		repo.On("FindByID", mock.Anything, circleID).Return(nil, apperrors.ErrInternal)
+
+		h := handler.NewAdminHandler(nil, nil, svc, nil, nil, nil, nil)
+		r := gin.New()
+		r.GET("/admin/circles/:id/inspect", func(c *gin.Context) {
+			c.Set("isAdmin", true)
+			h.InspectCircleState(c)
+		})
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/circles/"+circleID.String()+"/inspect", nil)
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		repo.AssertExpectations(t)
+	})
 func setupRestoreUserRouter(repo user.Repository) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	h := handler.NewAdminHandler(nil, repo, nil, nil, nil, nil, nil)
