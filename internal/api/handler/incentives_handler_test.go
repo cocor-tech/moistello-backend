@@ -103,6 +103,29 @@ func (s *stubIncentivesService) UpdateConfig(_ context.Context, cfg *incentives.
 	return s.updateConfigErr
 }
 
+func TestNewIncentivesHandler(t *testing.T) {
+	tests := []struct {
+		name    string
+		service incentives.Service
+	}{
+		{
+			name:    "with valid service",
+			service: &stubIncentivesService{},
+		},
+		{
+			name:    "with nil service edge case",
+			service: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewIncentivesHandler(tc.service)
+			assert.NotNil(t, h)
+		})
+	}
+}
+
 func TestIncentivesHandler_UpdateConfig(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
