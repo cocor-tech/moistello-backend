@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,22 +20,42 @@ import (
 )
 
 type stubGovernanceService struct {
-	proposal       *governance.Proposal
-	getErr         error
-	executeErr     error
-	cancelled      bool
-	cancelErr      error
+	proposal    *governance.Proposal
+	proposals   []governance.Proposal
+	total       int
+	getErr      error
+	executeErr  error
+	cancelled   bool
+	cancelErr   error
+	createErr   error
+	listErr     error
+	voteErr     error
 	lastGetID      string
 	lastCancelID   string
 	lastCancelUser string
+	lastCreate     governance.CreateProposalInput
+	lastListPage   int
+	lastListLimit  int
+	lastVoteID     string
+	lastVoteUserID string
+	lastVoteValue  bool
 }
 
-func (s *stubGovernanceService) CreateProposal(context.Context, governance.CreateProposalInput) (*governance.Proposal, error) {
-	return nil, nil
+func (s *stubGovernanceService) CreateProposal(_ context.Context, input governance.CreateProposalInput) (*governance.Proposal, error) {
+	s.lastCreate = input
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
+	return s.proposal, nil
 }
 
-func (s *stubGovernanceService) ListProposals(context.Context, int, int) ([]governance.Proposal, int, error) {
-	return nil, 0, nil
+func (s *stubGovernanceService) ListProposals(_ context.Context, page, limit int) ([]governance.Proposal, int, error) {
+	s.lastListPage = page
+	s.lastListLimit = limit
+	if s.listErr != nil {
+		return nil, 0, s.listErr
+	}
+	return s.proposals, s.total, nil
 }
 
 func (s *stubGovernanceService) GetProposal(_ context.Context, id string) (*governance.Proposal, error) {
@@ -42,8 +63,11 @@ func (s *stubGovernanceService) GetProposal(_ context.Context, id string) (*gove
 	return s.proposal, s.getErr
 }
 
-func (s *stubGovernanceService) VoteProposal(context.Context, string, string, bool) error {
-	return nil
+func (s *stubGovernanceService) VoteProposal(_ context.Context, proposalID, userID string, vote bool) error {
+	s.lastVoteID = proposalID
+	s.lastVoteUserID = userID
+	s.lastVoteValue = vote
+	return s.voteErr
 }
 
 func (s *stubGovernanceService) ExecuteProposal(context.Context, string) error {
@@ -57,6 +81,283 @@ func (s *stubGovernanceService) CancelProposal(_ context.Context, proposalID, us
 }
 
 func (s *stubGovernanceService) SetExecutor(governance.ProposalExecutor) {}
+
+func TestNewGovernanceHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name    string
+		service governance.Service
+	}{
+		{name: "with service", service: &stubGovernanceService{}},
+		{name: "with nil service", service: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewGovernanceHandler(tc.service)
+			require.NotNil(t, h)
+		})
+	}
+}
+
+func TestGovernanceHandler_CreateProposal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	creatorID := uuid.New()
+	proposalID := uuid.New()
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name           string
+		body           string
+		userID         string
+		service        *stubGovernanceService
+		wantStatus     int
+		wantCreatorID  string
+		wantProposalID string
+	}{
+		{
+			name:   "creates proposal",
+			body:   `{"title":"Fund pool","description":"desc","proposalType":"budget","creatorId":"` + creatorID.String() + `"}`,
+			userID: creatorID.String(),
+			service: &stubGovernanceService{
+				proposal: &governance.Proposal{ID: proposalID, Title: "Fund pool", CreatorID: creatorID, Status: governance.ProposalStatusPending, CreatedAt: now, UpdatedAt: now},
+			},
+			wantStatus:     http.StatusCreated,
+			wantCreatorID:  creatorID.String(),
+			wantProposalID: proposalID.String(),
+		},
+		{
+			name:       "invalid json returns 400",
+			body:       `{`,
+			userID:     creatorID.String(),
+			service:    &stubGovernanceService{},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:   "service error returns 400",
+			body:   `{"title":"Fund pool","description":"desc","proposalType":"budget","creatorId":"` + creatorID.String() + `"}`,
+			userID: creatorID.String(),
+			service: &stubGovernanceService{
+				createErr: errors.New("boom"),
+			},
+			wantStatus:    http.StatusBadRequest,
+			wantCreatorID: creatorID.String(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewGovernanceHandler(tc.service)
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				if tc.userID != "" {
+					c.Set("userID", tc.userID)
+				}
+				c.Next()
+			})
+			r.POST("/governance/proposals", h.CreateProposal)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/governance/proposals", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+
+			var resp map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+			if tc.wantStatus == http.StatusCreated {
+				assert.Equal(t, true, resp["success"])
+				data, ok := resp["data"].(map[string]any)
+				require.True(t, ok)
+				proposal, ok := data["proposal"].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, tc.wantProposalID, proposal["id"])
+				assert.Equal(t, tc.wantCreatorID, tc.service.lastCreate.CreatorID)
+				return
+			}
+
+			assert.Equal(t, false, resp["success"])
+			if tc.wantCreatorID != "" {
+				assert.Equal(t, tc.wantCreatorID, tc.service.lastCreate.CreatorID)
+			}
+		})
+	}
+}
+
+func TestGovernanceHandler_ListProposals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	proposalID := uuid.New()
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		query      string
+		service    *stubGovernanceService
+		wantStatus int
+		wantPage   int
+		wantLimit  int
+		wantTotal  int
+	}{
+		{
+			name:  "lists proposals with defaults",
+			query: "",
+			service: &stubGovernanceService{
+				proposals: []governance.Proposal{{ID: proposalID, Title: "A", Status: governance.ProposalStatusPending, CreatedAt: now, UpdatedAt: now}},
+				total:     1,
+			},
+			wantStatus: http.StatusOK,
+			wantPage:   1,
+			wantLimit:  10,
+			wantTotal:  1,
+		},
+		{
+			name:  "passes parsed pagination params",
+			query: "?page=2&limit=5",
+			service: &stubGovernanceService{
+				proposals: []governance.Proposal{},
+				total:     0,
+			},
+			wantStatus: http.StatusOK,
+			wantPage:   2,
+			wantLimit:  5,
+			wantTotal:  0,
+		},
+		{
+			name:       "service error returns 500",
+			query:      "?page=1&limit=10",
+			service:    &stubGovernanceService{listErr: errors.New("db down")},
+			wantStatus: http.StatusInternalServerError,
+			wantPage:   1,
+			wantLimit:  10,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewGovernanceHandler(tc.service)
+			r := gin.New()
+			r.GET("/governance/proposals", h.ListProposals)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/governance/proposals"+tc.query, nil)
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, tc.wantPage, tc.service.lastListPage)
+			assert.Equal(t, tc.wantLimit, tc.service.lastListLimit)
+
+			var resp map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+			if tc.wantStatus == http.StatusOK {
+				assert.Equal(t, true, resp["success"])
+				data := resp["data"].(map[string]any)
+				assert.Equal(t, float64(tc.wantTotal), data["total"])
+				assert.Equal(t, float64(tc.wantPage), data["page"])
+				assert.Equal(t, float64(tc.wantLimit), data["limit"])
+				assert.Equal(t, governance.SnapshotRule, data["weightSnapshotRule"])
+				assert.Equal(t, governance.TimelockRule, data["timelockRule"])
+				proposals := data["proposals"].([]any)
+				assert.Len(t, proposals, len(tc.service.proposals))
+				if len(proposals) > 0 {
+					p := proposals[0].(map[string]any)
+					assert.Equal(t, proposalID.String(), p["id"])
+				}
+				return
+			}
+
+			assert.Equal(t, false, resp["success"])
+		})
+	}
+}
+
+func TestGovernanceHandler_VoteProposal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	proposalID := uuid.New()
+	userID := uuid.New()
+
+	tests := []struct {
+		name       string
+		body       string
+		userID     string
+		service    *stubGovernanceService
+		wantStatus int
+		wantVote   bool
+		wantCalled bool
+	}{
+		{
+			name:       "records vote",
+			body:       `{"vote":true}`,
+			userID:     userID.String(),
+			service:    &stubGovernanceService{},
+			wantStatus: http.StatusOK,
+			wantVote:   true,
+			wantCalled: true,
+		},
+		{
+			name:       "invalid json returns 400",
+			body:       `{"vote":`,
+			userID:     userID.String(),
+			service:    &stubGovernanceService{},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "service error returns 400",
+			body:       `{"vote":true}`,
+			userID:     userID.String(),
+			service:    &stubGovernanceService{voteErr: errors.New("already voted")},
+			wantStatus: http.StatusBadRequest,
+			wantVote:   true,
+			wantCalled: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewGovernanceHandler(tc.service)
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				if tc.userID != "" {
+					c.Set("userID", tc.userID)
+				}
+				c.Next()
+			})
+			r.POST("/governance/proposals/:id/vote", h.VoteProposal)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/governance/proposals/"+proposalID.String()+"/vote", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+
+			var resp map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+			if tc.wantCalled {
+				assert.Equal(t, proposalID.String(), tc.service.lastVoteID)
+				assert.Equal(t, tc.userID, tc.service.lastVoteUserID)
+				assert.Equal(t, tc.wantVote, tc.service.lastVoteValue)
+			} else {
+				assert.Equal(t, "", tc.service.lastVoteID)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				assert.Equal(t, true, resp["success"])
+				data := resp["data"].(map[string]any)
+				assert.Equal(t, true, data["success"])
+			} else {
+				assert.Equal(t, false, resp["success"])
+			}
+		})
+	}
+}
 
 // respondTimelock is unexported, so tests drive it through ExecuteProposal,
 // which calls it when the service reports the timelock is still active. The
