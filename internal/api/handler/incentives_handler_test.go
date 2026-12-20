@@ -21,6 +21,22 @@ import (
 type stubIncentivesService struct {
 	updateConfigErr error
 	updatedConfig   *incentives.IncentiveConfig
+
+	referralCode     string
+	referralCodeErr  error
+	lastReferralUser string
+
+	lastUserID  string
+	lastClaimID string
+
+	claimErr          error
+	userIncentives    []incentives.Incentive
+	userIncentivesErr error
+	pendingIncentives []incentives.Incentive
+	pendingErr        error
+	summary           *incentives.UserIncentiveSummary
+	summaryErr        error
+
 	matchResult     float64
 	matchErr        error
 	lastMatchUser   string
@@ -40,8 +56,9 @@ type stubIncentivesService struct {
 	lastGrantFirstDepositAmount float64
 }
 
-func (s *stubIncentivesService) GenerateReferralCode(context.Context, string) (string, error) {
-	return "", nil
+func (s *stubIncentivesService) GenerateReferralCode(_ context.Context, userID string) (string, error) {
+	s.lastReferralUser = userID
+	return s.referralCode, s.referralCodeErr
 }
 func (s *stubIncentivesService) ApplyReferralCode(context.Context, string, string) error {
 	return nil
@@ -501,6 +518,84 @@ func TestIncentivesHandler_GrantFirstDepositBonus(t *testing.T) {
 				assert.Equal(t, incentives.IncentiveTypeFirstDeposit, resp.Data.Type)
 				assert.Equal(t, 10.0, resp.Data.Amount)
 				assert.Equal(t, "USDC", resp.Data.Currency)
+			} else {
+				var errResp struct {
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+				assert.Contains(t, errResp.Message, tc.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestIncentivesHandler_GenerateReferralCode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		authUserID string
+		code       string
+		serviceErr error
+		wantStatus int
+		wantCode   string
+		wantErrMsg string
+	}{
+		{
+			name:       "happy path generates referral code for the user",
+			authUserID: "user-123",
+			code:       "MOIST-ABC123",
+			wantStatus: http.StatusOK,
+			wantCode:   "MOIST-ABC123",
+		},
+		{
+			name:       "missing user id still calls the service with an empty id",
+			authUserID: "",
+			code:       "MOIST-EMPTY1",
+			wantStatus: http.StatusOK,
+			wantCode:   "MOIST-EMPTY1",
+		},
+		{
+			name:       "service error returns 400",
+			authUserID: "user-123",
+			serviceErr: errors.New("user already has a referral code"),
+			wantStatus: http.StatusBadRequest,
+			wantErrMsg: "Failed to generate referral code",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubIncentivesService{
+				referralCode:    tc.code,
+				referralCodeErr: tc.serviceErr,
+			}
+			h := handler.NewIncentivesHandler(svc)
+
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				if tc.authUserID != "" {
+					c.Set("user_id", tc.authUserID)
+				}
+				c.Next()
+			})
+			r.POST("/incentives/referral-code", h.GenerateReferralCode)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/incentives/referral-code", nil)
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, tc.authUserID, svc.lastReferralUser)
+
+			if tc.wantStatus == http.StatusOK {
+				var resp struct {
+					Data struct {
+						ReferralCode string `json:"referralCode"`
+					} `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal(t, tc.wantCode, resp.Data.ReferralCode)
 			} else {
 				var errResp struct {
 					Message string `json:"message"`
