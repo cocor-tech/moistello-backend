@@ -26,6 +26,22 @@ type stubIncentivesService struct {
 	referralCodeErr  error
 	lastReferralUser string
 
+	applyReferralErr    error
+	applyReferralCalled bool
+	lastApplyUser       string
+	lastApplyCode       string
+
+	referrals          []incentives.Referral
+	referralsErr       error
+	getReferralsCalled bool
+	lastReferralsUser  string
+
+	circleRewardIncentive  *incentives.Incentive
+	circleRewardErr        error
+	circleRewardCalled     bool
+	lastCircleRewardUser   string
+	lastCircleRewardCircle string
+
 	lastUserID  string
 	lastClaimID string
 
@@ -60,14 +76,22 @@ func (s *stubIncentivesService) GenerateReferralCode(_ context.Context, userID s
 	s.lastReferralUser = userID
 	return s.referralCode, s.referralCodeErr
 }
-func (s *stubIncentivesService) ApplyReferralCode(context.Context, string, string) error {
-	return nil
+func (s *stubIncentivesService) ApplyReferralCode(_ context.Context, userID, code string) error {
+	s.applyReferralCalled = true
+	s.lastApplyUser = userID
+	s.lastApplyCode = code
+	return s.applyReferralErr
 }
-func (s *stubIncentivesService) GetReferrals(context.Context, string) ([]incentives.Referral, error) {
-	return nil, nil
+func (s *stubIncentivesService) GetReferrals(_ context.Context, userID string) ([]incentives.Referral, error) {
+	s.getReferralsCalled = true
+	s.lastReferralsUser = userID
+	return s.referrals, s.referralsErr
 }
-func (s *stubIncentivesService) GrantCircleCompletionReward(context.Context, string, string) (*incentives.Incentive, error) {
-	return nil, nil
+func (s *stubIncentivesService) GrantCircleCompletionReward(_ context.Context, userID, circleID string) (*incentives.Incentive, error) {
+	s.circleRewardCalled = true
+	s.lastCircleRewardUser = userID
+	s.lastCircleRewardCircle = circleID
+	return s.circleRewardIncentive, s.circleRewardErr
 }
 func (s *stubIncentivesService) CalculateContributionMatch(_ context.Context, userID string, amount float64) (float64, error) {
 	s.lastMatchUser = userID
@@ -596,6 +620,328 @@ func TestIncentivesHandler_GenerateReferralCode(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 				assert.Equal(t, tc.wantCode, resp.Data.ReferralCode)
+			} else {
+				var errResp struct {
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+				assert.Contains(t, errResp.Message, tc.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestIncentivesHandler_ApplyReferralCode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		authUserID string
+		body       string
+		serviceErr error
+		wantStatus int
+		wantCalled bool
+		wantCode   string
+		wantMsg    string
+	}{
+		{
+			name:       "happy path applies referral code",
+			authUserID: "user-123",
+			body:       `{"code":"MOIST-REF42"}`,
+			wantStatus: http.StatusOK,
+			wantCalled: true,
+			wantCode:   "MOIST-REF42",
+			wantMsg:    "Referral code applied successfully",
+		},
+		{
+			name:       "malformed JSON returns 400",
+			authUserID: "user-123",
+			body:       `{bad-json`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantMsg:    "Invalid request body",
+		},
+		{
+			name:       "missing code field returns 400",
+			authUserID: "user-123",
+			body:       `{}`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantMsg:    "Invalid request body",
+		},
+		{
+			name:       "empty code returns 400",
+			authUserID: "user-123",
+			body:       `{"code":""}`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantMsg:    "Invalid request body",
+		},
+		{
+			name:       "service error returns 400",
+			authUserID: "user-123",
+			body:       `{"code":"MOIST-SELF"}`,
+			serviceErr: errors.New("cannot use own referral code"),
+			wantStatus: http.StatusBadRequest,
+			wantCalled: true,
+			wantCode:   "MOIST-SELF",
+			wantMsg:    "Failed to apply referral code",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubIncentivesService{
+				applyReferralErr: tc.serviceErr,
+			}
+			h := handler.NewIncentivesHandler(svc)
+
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				if tc.authUserID != "" {
+					c.Set("user_id", tc.authUserID)
+				}
+				c.Next()
+			})
+			r.POST("/incentives/apply-referral", h.ApplyReferralCode)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/incentives/apply-referral", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, tc.wantCalled, svc.applyReferralCalled)
+			if tc.wantCalled {
+				assert.Equal(t, tc.authUserID, svc.lastApplyUser)
+				assert.Equal(t, tc.wantCode, svc.lastApplyCode)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				var resp struct {
+					Data struct {
+						Message string `json:"message"`
+					} `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal(t, tc.wantMsg, resp.Data.Message)
+			} else {
+				var errResp struct {
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+				assert.Contains(t, errResp.Message, tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestIncentivesHandler_GetReferrals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	referrerID := uuid.New()
+	referredID := uuid.New()
+	referralID := uuid.New()
+	seededReferrals := []incentives.Referral{
+		{
+			ID:           referralID,
+			ReferrerID:   referrerID,
+			ReferredID:   referredID,
+			ReferralCode: "MOIST-ABC123",
+			Status:       "completed",
+		},
+	}
+
+	tests := []struct {
+		name       string
+		authUserID string
+		referrals  []incentives.Referral
+		serviceErr error
+		wantStatus int
+		wantLen    int
+		wantErrMsg string
+	}{
+		{
+			name:       "happy path returns user referrals",
+			authUserID: referrerID.String(),
+			referrals:  seededReferrals,
+			wantStatus: http.StatusOK,
+			wantLen:    1,
+		},
+		{
+			name:       "happy path returns empty slice when user has no referrals",
+			authUserID: referrerID.String(),
+			referrals:  []incentives.Referral{},
+			wantStatus: http.StatusOK,
+			wantLen:    0,
+		},
+		{
+			name:       "missing user id forwards empty string to service",
+			authUserID: "",
+			referrals:  []incentives.Referral{},
+			wantStatus: http.StatusOK,
+			wantLen:    0,
+		},
+		{
+			name:       "service error returns 500",
+			authUserID: referrerID.String(),
+			serviceErr: errors.New("database query failed"),
+			wantStatus: http.StatusInternalServerError,
+			wantErrMsg: "Failed to get referrals",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubIncentivesService{
+				referrals:    tc.referrals,
+				referralsErr: tc.serviceErr,
+			}
+			h := handler.NewIncentivesHandler(svc)
+
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				if tc.authUserID != "" {
+					c.Set("user_id", tc.authUserID)
+				}
+				c.Next()
+			})
+			r.GET("/incentives/referrals", h.GetReferrals)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/incentives/referrals", nil)
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.True(t, svc.getReferralsCalled)
+			assert.Equal(t, tc.authUserID, svc.lastReferralsUser)
+
+			if tc.wantStatus == http.StatusOK {
+				var resp struct {
+					Data []incentives.Referral `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				require.Len(t, resp.Data, tc.wantLen)
+				if tc.wantLen > 0 {
+					assert.Equal(t, referralID, resp.Data[0].ID)
+					assert.Equal(t, referrerID, resp.Data[0].ReferrerID)
+					assert.Equal(t, referredID, resp.Data[0].ReferredID)
+					assert.Equal(t, "MOIST-ABC123", resp.Data[0].ReferralCode)
+					assert.Equal(t, "completed", resp.Data[0].Status)
+				}
+			} else {
+				var errResp struct {
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+				assert.Contains(t, errResp.Message, tc.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestIncentivesHandler_GrantCircleCompletionReward(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	incentiveID := uuid.New()
+	userUUID := uuid.New()
+	circleUUID := uuid.New()
+	expectedIncentive := &incentives.Incentive{
+		ID:       incentiveID,
+		UserID:   userUUID,
+		Type:     incentives.IncentiveTypeCircleCompletion,
+		Status:   incentives.IncentiveStatusPending,
+		Amount:   50.0,
+		Currency: "USDC",
+	}
+
+	tests := []struct {
+		name            string
+		body            string
+		incentiveResult *incentives.Incentive
+		serviceErr      error
+		wantStatus      int
+		wantCalled      bool
+		wantUserID      string
+		wantCircleID    string
+		wantErrMsg      string
+	}{
+		{
+			name:            "happy path grants circle completion reward",
+			body:            `{"userId":"` + userUUID.String() + `","circleId":"` + circleUUID.String() + `"}`,
+			incentiveResult: expectedIncentive,
+			wantStatus:      http.StatusOK,
+			wantCalled:      true,
+			wantUserID:      userUUID.String(),
+			wantCircleID:    circleUUID.String(),
+		},
+		{
+			name:       "malformed JSON returns 400",
+			body:       `{malformed-json`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantErrMsg: "Invalid request body",
+		},
+		{
+			name:       "missing userId returns 400",
+			body:       `{"circleId":"` + circleUUID.String() + `"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantErrMsg: "Invalid request body",
+		},
+		{
+			name:       "missing circleId returns 400",
+			body:       `{"userId":"` + userUUID.String() + `"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantErrMsg: "Invalid request body",
+		},
+		{
+			name:         "service error returns 400",
+			body:         `{"userId":"` + userUUID.String() + `","circleId":"` + circleUUID.String() + `"}`,
+			serviceErr:   errors.New("circle completion reward already granted"),
+			wantStatus:   http.StatusBadRequest,
+			wantCalled:   true,
+			wantUserID:   userUUID.String(),
+			wantCircleID: circleUUID.String(),
+			wantErrMsg:   "Failed to grant circle completion reward",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubIncentivesService{
+				circleRewardIncentive: tc.incentiveResult,
+				circleRewardErr:       tc.serviceErr,
+			}
+			h := handler.NewIncentivesHandler(svc)
+
+			r := gin.New()
+			r.POST("/incentives/circle-completion", h.GrantCircleCompletionReward)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/incentives/circle-completion", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, tc.wantCalled, svc.circleRewardCalled)
+			if tc.wantCalled {
+				assert.Equal(t, tc.wantUserID, svc.lastCircleRewardUser)
+				assert.Equal(t, tc.wantCircleID, svc.lastCircleRewardCircle)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				var resp struct {
+					Data incentives.Incentive `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal(t, incentiveID, resp.Data.ID)
+				assert.Equal(t, userUUID, resp.Data.UserID)
+				assert.Equal(t, incentives.IncentiveTypeCircleCompletion, resp.Data.Type)
+				assert.Equal(t, incentives.IncentiveStatusPending, resp.Data.Status)
+				assert.Equal(t, 50.0, resp.Data.Amount)
+				assert.Equal(t, "USDC", resp.Data.Currency)
 			} else {
 				var errResp struct {
 					Message string `json:"message"`
