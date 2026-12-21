@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,7 @@ import (
 // (step-up check with a code or a single-use recovery code), disable, and
 // recovery-code rotation.
 type TOTPEnrollmentHandler struct {
+	mu          sync.Mutex
 	userService user.Service
 	userRepo    user.Repository
 	totp        *totp.Service
@@ -152,6 +154,9 @@ func (h *TOTPEnrollmentHandler) EnableTOTP(c *gin.Context) {
 // @Failure 400 {object} response.Envelope "TOTP not enabled or wrong code"
 // @Router /auth/totp/verify [post]
 func (h *TOTPEnrollmentHandler) VerifyTOTP(c *gin.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	u, method, ok := h.challenge(c)
 	if !ok {
 		return
@@ -180,6 +185,9 @@ func (h *TOTPEnrollmentHandler) VerifyTOTP(c *gin.Context) {
 // @Failure 400 {object} response.Envelope "TOTP not enabled or wrong code"
 // @Router /auth/totp/disable [post]
 func (h *TOTPEnrollmentHandler) DisableTOTP(c *gin.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	u, _, ok := h.challenge(c)
 	if !ok {
 		return
@@ -207,6 +215,9 @@ func (h *TOTPEnrollmentHandler) DisableTOTP(c *gin.Context) {
 // @Failure 400 {object} response.Envelope "TOTP not enabled or wrong code"
 // @Router /auth/totp/recovery-codes [post]
 func (h *TOTPEnrollmentHandler) RegenerateTOTPRecoveryCodes(c *gin.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	var req struct {
 		Code string `json:"code" binding:"required"`
 	}
