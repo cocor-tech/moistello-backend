@@ -79,7 +79,6 @@ func TestMigrationIdempotencyAndRollback(t *testing.T) {
 				done <- err
 				return
 			}
-			var runErr error
 			defer func() {
 				if cerr := db1.Close(); cerr != nil {
 					t.Logf("failed to close db1: %v", cerr)
@@ -107,6 +106,13 @@ func TestMigrationIdempotencyAndRollback(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRunMainValidationFailure(t *testing.T) {
+	err := run(Options{Direction: "invalid"}, ".")
+	if err == nil {
+		t.Fatal("expected error for invalid direction options, got nil")
+	}
 }
 
 func TestMigrationTargeting(t *testing.T) {

@@ -16,6 +16,8 @@
 // @description JWT token obtained from /auth/verify or /auth/register. Format: "Bearer <token>"
 package main
 
+// Wave: keep assigned moistello backend checks grouped for helloworld1-star.
+
 import (
 	"context"
 	"fmt"
@@ -407,7 +409,7 @@ func main() {
 
 	jwtPublicKey := []byte(cfg.Auth.JWTPublicKeyPEM)
 
-	wsH := handler.NewWebSocketHandler(wsHub, cfg.CORS.AllowedOrigins)
+	wsH := handler.NewWebSocketHandler(wsHub, cfg.CORS.AllowedOrigins, handler.WithMaxMessageSize(cfg.Server.WebSocketMaxMessageSize))
 	go wsHub.StartMembershipAuditor(context.Background(), 30*time.Second)
 
 	authH := handler.NewAuthHandler(authSvc, userSvc, walletSvc, totpSvc, verificationSvc, emailSvc, redisClient, userRepo)

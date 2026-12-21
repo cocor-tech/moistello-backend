@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bufio"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -479,6 +478,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("database.max_idle_conns", 10)
 	v.SetDefault("database.conn_max_lifetime", "30m")
 	v.SetDefault("redis.url", "redis://localhost:6379")
+	v.SetDefault("redis.db", 0)
 	v.SetDefault("redis.pool_size", 20)
 	v.SetDefault("rabbitmq.url", "amqp://guest:guest@localhost:5672/")
 	v.SetDefault("rabbitmq.exchange", "moistello.events")
@@ -552,8 +552,8 @@ func Load(path string) (*Config, error) {
 	cfg.Security.WalletPepper = collectRequiredString(&errs, "security.wallet_pepper", cfg.Security.WalletPepper, "set MOISTELLO_WALLET_PEPPER")
 	cfg.Security.EncryptionKey = collectRequiredString(&errs, "security.encryption_key", cfg.Security.EncryptionKey, "set ENCRYPTION_KEY")
 
-	cfg.Auth.JWTPrivateKeyPEM = collectRequiredText(&errs, cfg.Auth.JWTPrivateKeyPEM, cfg.Auth.JWTPrivateKeyPath, "auth.jwt_private_key_pem", "auth.jwt_private_key_path")
-	cfg.Auth.JWTPublicKeyPEM = collectRequiredText(&errs, cfg.Auth.JWTPublicKeyPEM, cfg.Auth.JWTPublicKeyPath, "auth.jwt_public_key_pem", "auth.jwt_public_key_path")
+	cfg.Auth.JWTPrivateKeyPEM = CollectRequiredText(&errs, cfg.Auth.JWTPrivateKeyPEM, cfg.Auth.JWTPrivateKeyPath, "auth.jwt_private_key_pem", "auth.jwt_private_key_path")
+	cfg.Auth.JWTPublicKeyPEM = CollectRequiredText(&errs, cfg.Auth.JWTPublicKeyPEM, cfg.Auth.JWTPublicKeyPath, "auth.jwt_public_key_pem", "auth.jwt_public_key_path")
 	if cfg.Auth.JWTPreviousPrivateKeyPEM == "" && cfg.Auth.JWTPreviousPrivateKeyPath != "" {
 		if content, err := readConfiguredFile(cfg.Auth.JWTPreviousPrivateKeyPath); err == nil {
 			cfg.Auth.JWTPreviousPrivateKeyPEM = string(content)
@@ -570,6 +570,40 @@ func Load(path string) (*Config, error) {
 		if err != nil || len(raw) != 32 {
 			errs = append(errs, "config: security.encryption_key must be a 32-byte hex string")
 		}
+	}
+
+	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
+		errs = append(errs, "config: server.port must be between 1 and 65535")
+	}
+	if cfg.Server.HTTPRedirectPort < 1 || cfg.Server.HTTPRedirectPort > 65535 {
+		errs = append(errs, "config: server.http_redirect_port must be between 1 and 65535")
+	}
+	if cfg.Database.MaxOpenConns <= 0 {
+		errs = append(errs, "config: database.max_open_conns must be greater than zero")
+	}
+	if cfg.Database.MaxIdleConns < 0 {
+		errs = append(errs, "config: database.max_idle_conns must be zero or greater")
+	}
+	if cfg.Redis.DB < 0 {
+		errs = append(errs, "config: redis.db must be zero or greater")
+	}
+	if cfg.Redis.PoolSize <= 0 {
+		errs = append(errs, "config: redis.pool_size must be greater than zero")
+	}
+	if cfg.Indexer.BatchSize <= 0 {
+		errs = append(errs, "config: indexer.batch_size must be greater than zero")
+	}
+	if cfg.Tracing.SampleRate < 0 || cfg.Tracing.SampleRate > 1 {
+		errs = append(errs, "config: tracing.sample_rate must be between 0 and 1")
+	}
+	if cfg.RateLimit.Global <= 0 {
+		errs = append(errs, "config: rate_limit.global must be greater than zero")
+	}
+	if cfg.RateLimit.Authenticated <= 0 {
+		errs = append(errs, "config: rate_limit.authenticated must be greater than zero")
+	}
+	if cfg.RateLimit.Auth <= 0 {
+		errs = append(errs, "config: rate_limit.auth must be greater than zero")
 	}
 
 	if cfg.Security.Argon2Time <= 0 {
@@ -608,58 +642,6 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-func loadDotEnv() {
-	for _, candidate := range []string{".env", ".env.local", "config/.env"} {
-		if err := loadEnvFile(candidate); err != nil {
-			panic(fmt.Errorf("config: loading %s: %w", candidate, err))
-		}
-	}
-}
-
-func loadEnvFile(path string) (err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("closing %s: %w", path, closeErr)
-		}
-	}()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "" {
-			continue
-		}
-		if len(value) >= 2 {
-			if (strings.HasPrefix(value, "\"") && strings.HasSuffix(value, "\"")) || (strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'")) {
-				value = value[1 : len(value)-1]
-			}
-		}
-		if _, exists := os.LookupEnv(key); exists {
-			continue
-		}
-		if err := os.Setenv(key, value); err != nil {
-			return err
-		}
-	}
-	return scanner.Err()
-}
 
 func mustBindEnv(v *viper.Viper, key string, envNames ...string) {
 	args := append([]string{key}, envNames...)
@@ -680,7 +662,7 @@ func collectRequiredString(errs *[]string, field, value, hint string) string {
 	return val
 }
 
-func collectRequiredText(errs *[]string, current, path, field, pathField string) string {
+func CollectRequiredText(errs *[]string, current, path, field, pathField string) string {
 	if strings.TrimSpace(current) != "" {
 		return strings.TrimSpace(current)
 	}
@@ -696,26 +678,6 @@ func collectRequiredText(errs *[]string, current, path, field, pathField string)
 	return strings.TrimSpace(string(data))
 }
 
-func requireString(field, value, hint string) string {
-	if strings.TrimSpace(value) == "" {
-		panic(fmt.Errorf("config: %s is required (%s)", field, hint))
-	}
-	return strings.TrimSpace(value)
-}
-
-func loadRequiredText(current, path, field, pathField string) string {
-	if strings.TrimSpace(current) != "" {
-		return current
-	}
-	if strings.TrimSpace(path) == "" {
-		panic(fmt.Errorf("config: %s is required (set it directly or configure %s)", field, pathField))
-	}
-	data, err := readConfiguredFile(path)
-	if err != nil {
-		panic(fmt.Errorf("config: reading %s from %q: %w", field, path, err))
-	}
-	return strings.TrimSpace(string(data))
-}
 
 // readConfiguredFile is the single file-read boundary for key material. The
 // path is supplied by an operator through configuration, not by a request;
@@ -728,18 +690,6 @@ func readConfiguredFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func validateHexKey(value string) {
-	raw, err := hex.DecodeString(strings.TrimSpace(value))
-	if err != nil || len(raw) != 32 {
-		panic(fmt.Errorf("config: security.encryption_key must be a 32-byte hex string"))
-	}
-}
-
-func validateDuration(name string, ok bool) {
-	if !ok {
-		panic(fmt.Errorf("config: %s must be greater than zero", name))
-	}
-}
 
 func checkMainnetIssues(cfg *Config) []string {
 	const (
@@ -772,11 +722,6 @@ func checkMainnetIssues(cfg *Config) []string {
 	return nil
 }
 
-func validateMainnetConfig(cfg *Config) {
-	if issues := checkMainnetIssues(cfg); len(issues) > 0 {
-		panic(fmt.Errorf("mainnet cutover guard: mainnet mode requires all fields to differ from testnet defaults: %v", issues))
-	}
-}
 
 // ValidateSecrets performs pre-deploy validation that all required secrets are present.
 // Call this before any sensitive operations to fail fast with clear error messages.
