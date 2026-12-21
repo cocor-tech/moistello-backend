@@ -1,0 +1,12 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "LateReported",
+  "ledger": 123460,
+  "tx_hash": "tx-late-reported-123",
+  "payload": {
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "member": "GMEMBER123",
+    "penalty_amount": 5,
+    "strikes": 1
+  }
+}

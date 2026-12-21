@@ -68,7 +68,145 @@ func TestGolden_EventDecoding(t *testing.T) {
 			},
 			goldenFile: "payout_executed.golden.json",
 		},
+		{
+			name: "MemberJoined",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventMemberJoined,
+				Ledger:     123459,
+				TxHash:     "tx-member-joined-123",
+				Payload: map[string]any{
+					"circle_id":           "550e8400-e29b-41d4-a716-446655440000",
+					"member":              "GMEMBER123",
+					"contribution_amount": 100.0,
+				},
+			},
+			goldenFile: "member_joined.golden.json",
+		},
+		{
+			name: "LateReported",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventLateReported,
+				Ledger:     123460,
+				TxHash:     "tx-late-reported-123",
+				Payload: map[string]any{
+					"circle_id":      "550e8400-e29b-41d4-a716-446655440000",
+					"member":         "GMEMBER123",
+					"penalty_amount": 5.0,
+					"strikes":        float64(1),
+				},
+			},
+			goldenFile: "late_reported.golden.json",
+		},
+		{
+			name: "MemberExited",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventMemberExited,
+				Ledger:     123461,
+				TxHash:     "tx-member-exited-123",
+				Payload: map[string]any{
+					"circle_id": "550e8400-e29b-41d4-a716-446655440000",
+					"member":    "GMEMBER123",
+					"penalty":   10.0,
+				},
+			},
+			goldenFile: "member_exited.golden.json",
+		},
+		{
+			name: "DefaultRecorded",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventDefaultRecorded,
+				Ledger:     123462,
+				TxHash:     "tx-default-recorded-123",
+				Payload: map[string]any{
+					"circle_id": "550e8400-e29b-41d4-a716-446655440000",
+					"member":    "GMEMBER123",
+				},
+			},
+			goldenFile: "default_recorded.golden.json",
+		},
+		{
+			name: "CircleCompleted",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventCircleCompleted,
+				Ledger:     123463,
+				TxHash:     "tx-circle-completed-123",
+				Payload: map[string]any{
+					"circle_id":           "550e8400-e29b-41d4-a716-446655440000",
+					"total_contributions": 1500.0,
+				},
+			},
+			goldenFile: "circle_completed.golden.json",
+		},
+		{
+			name: "AuctionBid",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventAuctionBid,
+				Ledger:     123464,
+				TxHash:     "tx-auction-bid-123",
+				Payload: map[string]any{
+					"circle_id":     "550e8400-e29b-41d4-a716-446655440000",
+					"bidder":        "GBIDDER123",
+					"discount_bips": float64(250),
+					"round":         float64(2),
+				},
+			},
+			goldenFile: "auction_bid.golden.json",
+		},
+		{
+			name: "VoteCast",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventVoteCast,
+				Ledger:     123465,
+				TxHash:     "tx-vote-cast-123",
+				Payload: map[string]any{
+					"circle_id": "550e8400-e29b-41d4-a716-446655440000",
+					"voter":     "GVOTER123",
+					"vote_for":  "GRECIPIENT123",
+					"round":     float64(2),
+				},
+			},
+			goldenFile: "vote_cast.golden.json",
+		},
+		{
+			name: "DisputeRaised",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventDisputeRaised,
+				Ledger:     123466,
+				TxHash:     "tx-dispute-raised-123",
+				Payload: map[string]any{
+					"circle_id":     "550e8400-e29b-41d4-a716-446655440000",
+					"member":        "GMEMBER123",
+					"evidence_hash": "sha256:deadbeef",
+				},
+			},
+			goldenFile: "dispute_raised.golden.json",
+		},
+		{
+			name: "FeeDeposited",
+			event: indexer.ContractEvent{
+				ContractID: "CCIRCLE1234567890",
+				EventType:  indexer.EventFeeDeposited,
+				Ledger:     123467,
+				TxHash:     "tx-fee-deposited-123",
+				Payload: map[string]any{
+					"circle_id": "550e8400-e29b-41d4-a716-446655440000",
+					"amount":    12.5,
+				},
+			},
+			goldenFile: "fee_deposited.golden.json",
+		},
 	}
+
+	// Ensure every one of the 12 contract event types has a golden fixture.
+	require.Len(t, testCases, 12)
 
 	testDataDir := filepath.Join("testdata")
 	_ = os.MkdirAll(testDataDir, 0755)

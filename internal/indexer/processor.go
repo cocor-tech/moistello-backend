@@ -51,6 +51,10 @@ type EventProcessor struct {
 	// events holds the per-event-type counters. May be nil, in which case no
 	// per-type counting happens.
 	events *EventCounters
+
+	// deadLetters quarantines unknown, malformed, or failed contract events
+	// without advancing corrupt domain state.
+	deadLetters DeadLetterStore
 }
 
 // NewEventProcessor creates a new EventProcessor with all required dependencies.
@@ -112,6 +116,52 @@ func (p *EventProcessor) SetKnownContracts(ids []string) {
 // this package.
 func (p *EventProcessor) SetEventCounters(c *EventCounters) {
 	p.events = c
+}
+
+// SetDeadLetterStore attaches the quarantine store used to isolate unknown,
+// malformed, or failing contract events without advancing corrupt domain state.
+func (p *EventProcessor) SetDeadLetterStore(dl DeadLetterStore) {
+	p.deadLetters = dl
+}
+
+func isKnownEventType(eventType string) bool {
+	switch eventType {
+	case EventCircleCreated,
+		EventMemberJoined,
+		EventContributionReceived,
+		EventPayoutExecuted,
+		EventLateReported,
+		EventMemberExited,
+		EventDefaultRecorded,
+		EventCircleCompleted,
+		EventAuctionBid,
+		EventVoteCast,
+		EventDisputeRaised,
+		EventFeeDeposited:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *EventProcessor) quarantineEvent(ctx context.Context, txHash string, ledger int64, reason string, payload any) {
+	if p.deadLetters == nil || txHash == "" {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		log.Warn().Err(err).Str("tx_hash", txHash).Msg("marshaling quarantined event payload")
+	}
+	if _, err := p.deadLetters.Record(ctx, &DeadLetterEntry{
+		Chain:    "stellar",
+		TxHash:   txHash,
+		Ledger:   ledger,
+		Error:    reason,
+		Attempts: 1,
+		Payload:  raw,
+	}); err != nil {
+		log.Warn().Err(err).Str("tx_hash", txHash).Str("reason", reason).Msg("recording quarantined event to dead-letter store")
+	}
 }
 
 func (p *EventProcessor) isUnknownContract(contractID string) bool {
@@ -221,8 +271,9 @@ func (p *EventProcessor) handlePayment(ctx context.Context, txn *Transaction, op
 func (p *EventProcessor) handleSorobanInvoke(ctx context.Context, txn *Transaction, op *Operation) error {
 	events, skipped, err := ParseContractEvents(txn.Hash, txn.Ledger, op.ResultMetaXDR)
 	if err != nil {
-		// Non-fatal: log and continue; the event is on-chain and will be
-		// retried by the reconciler on the next pass.
+		// Non-fatal: quarantine in dead-letter store, log, and continue so a
+		// malformed transaction never stalls or corrupts domain projections.
+		p.quarantineEvent(ctx, txn.Hash, txn.Ledger, fmt.Sprintf("malformed result_meta_xdr: %v", err), txn)
 		log.Warn().Err(err).
 			Str("hash", txn.Hash).
 			Int64("ledger", txn.Ledger).
@@ -259,6 +310,7 @@ func (p *EventProcessor) processContractEvents(ctx context.Context, txHash strin
 				p.unknownEvents.Inc()
 			}
 			p.events.Count(ev.EventType, OutcomeDLQ)
+			p.quarantineEvent(ctx, ev.TxHash, ev.Ledger, fmt.Sprintf("unknown contract %s for event %s", ev.ContractID, ev.EventType), ev)
 			log.Warn().
 				Str("event_type", ev.EventType).
 				Str("contract", ev.ContractID).
@@ -266,8 +318,12 @@ func (p *EventProcessor) processContractEvents(ctx context.Context, txHash strin
 				Msg("skipping event from unknown contract")
 			continue
 		}
+		if !isKnownEventType(ev.EventType) {
+			p.quarantineEvent(ctx, ev.TxHash, ev.Ledger, fmt.Sprintf("unknown contract event type: %s", ev.EventType), ev)
+		}
 		if err := p.safeDispatchEvent(ctx, &ev); err != nil {
 			p.events.Count(ev.EventType, OutcomeFailed)
+			p.quarantineEvent(ctx, ev.TxHash, ev.Ledger, fmt.Sprintf("dispatch %s failed: %v", ev.EventType, err), ev)
 			log.Warn().Err(err).
 				Str("event_type", ev.EventType).
 				Str("contract", ev.ContractID).
@@ -1231,7 +1287,10 @@ func isNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
-	return err.Error() == "not found" || err == sql.ErrNoRows
+	return errors.Is(err, sql.ErrNoRows) ||
+		errors.Is(err, circle.ErrCircleNotFound) ||
+		errors.Is(err, apperrors.ErrNotFound) ||
+		err.Error() == "not found"
 }
 
 // reputationLevel maps a MoiScore to the human-readable tier string.

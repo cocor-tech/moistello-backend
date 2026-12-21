@@ -1,0 +1,12 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "VoteCast",
+  "ledger": 123465,
+  "tx_hash": "tx-vote-cast-123",
+  "payload": {
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "round": 2,
+    "vote_for": "GRECIPIENT123",
+    "voter": "GVOTER123"
+  }
+}

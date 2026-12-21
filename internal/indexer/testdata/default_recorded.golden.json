@@ -1,0 +1,10 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "DefaultRecorded",
+  "ledger": 123462,
+  "tx_hash": "tx-default-recorded-123",
+  "payload": {
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "member": "GMEMBER123"
+  }
+}

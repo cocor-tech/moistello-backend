@@ -1,0 +1,10 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "CircleCompleted",
+  "ledger": 123463,
+  "tx_hash": "tx-circle-completed-123",
+  "payload": {
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "total_contributions": 1500
+  }
+}
