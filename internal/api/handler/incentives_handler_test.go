@@ -70,6 +70,16 @@ type stubIncentivesService struct {
 	grantFirstDepositErr        error
 	lastGrantFirstDepositUser   string
 	lastGrantFirstDepositAmount float64
+
+	lastUserID        string
+	lastClaimID       string
+	claimErr          error
+	userIncentives    []incentives.Incentive
+	userIncentivesErr error
+	pendingIncentives []incentives.Incentive
+	pendingErr        error
+	summary           *incentives.UserIncentiveSummary
+	summaryErr        error
 }
 
 func (s *stubIncentivesService) GenerateReferralCode(_ context.Context, userID string) (string, error) {
@@ -142,6 +152,29 @@ func (s *stubIncentivesService) GetConfig(context.Context) (*incentives.Incentiv
 func (s *stubIncentivesService) UpdateConfig(_ context.Context, cfg *incentives.IncentiveConfig) error {
 	s.updatedConfig = cfg
 	return s.updateConfigErr
+}
+
+func TestNewIncentivesHandler(t *testing.T) {
+	tests := []struct {
+		name    string
+		service incentives.Service
+	}{
+		{
+			name:    "with valid service",
+			service: &stubIncentivesService{},
+		},
+		{
+			name:    "with nil service edge case",
+			service: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.NewIncentivesHandler(tc.service)
+			assert.NotNil(t, h)
+		})
+	}
 }
 
 func TestIncentivesHandler_UpdateConfig(t *testing.T) {
