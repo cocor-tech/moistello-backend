@@ -17,6 +17,7 @@ import (
 	"github.com/stellar/go/xdr"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/moistello/backend/pkg/stellar"
 	"github.com/moistello/backend/pkg/tracing"
 	"github.com/rs/zerolog/log"
 )
@@ -40,7 +41,7 @@ type LedgerClient struct {
 func NewLedgerClient(rpcURL string) *LedgerClient {
 	return &LedgerClient{
 		rpcURL:     rpcURL,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: stellar.NewHTTPClient(30 * time.Second),
 	}
 }
 
