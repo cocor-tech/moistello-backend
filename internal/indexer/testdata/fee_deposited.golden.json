@@ -1,0 +1,10 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "FeeDeposited",
+  "ledger": 123467,
+  "tx_hash": "tx-fee-deposited-123",
+  "payload": {
+    "amount": 12.5,
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000"
+  }
+}

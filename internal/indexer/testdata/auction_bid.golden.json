@@ -1,0 +1,12 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "AuctionBid",
+  "ledger": 123464,
+  "tx_hash": "tx-auction-bid-123",
+  "payload": {
+    "bidder": "GBIDDER123",
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "discount_bips": 250,
+    "round": 2
+  }
+}

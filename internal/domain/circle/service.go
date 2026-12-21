@@ -918,12 +918,24 @@ func (s *circleService) ProcessMissedContributions(ctx context.Context, circleID
 		contributedMap[uid] = true
 	}
 
+	existingPenalties, err := s.repo.GetPenaltiesByCircle(ctx, cID)
+	if err != nil {
+		return err
+	}
+	penalizedMap := make(map[uuid.UUID]bool)
+	for _, existing := range existingPenalties {
+		if existing.RoundNumber == roundNumber && existing.PenaltyType == PenaltyTypeLate {
+			penalizedMap[existing.UserID] = true
+		}
+	}
+
 	for _, member := range members {
 		if member.Status != MemberStatusActive {
 			continue
 		}
-		if !contributedMap[member.UserID] {
-			// Member missed contribution, apply penalty
+		if !contributedMap[member.UserID] && !penalizedMap[member.UserID] {
+			// Member missed contribution, apply penalty once per missed round.
+			penalizedMap[member.UserID] = true
 			penaltyAmt := CalculateLateFee(c.ContributionAmount, c.LateFeePercent)
 			strikes := ApplyStrikes(&member, "late") // default late penalty
 

@@ -57,10 +57,14 @@ func NewEngine(
 	cursor *CursorTracker,
 ) *Engine {
 	metrics := NewIndexerMetrics()
+	deadLetters := NewDeadLetterStore(db)
 	if processor != nil {
 		processor.unknownEvents = metrics.UnknownContractEvents
 		processor.versionUnknown = metrics.ContractVersionUnknown
 		processor.SetEventCounters(metrics.Events)
+		if db != nil {
+			processor.SetDeadLetterStore(deadLetters)
+		}
 		if poller != nil {
 			processor.SetKnownContracts(poller.ContractIDs())
 		}
@@ -84,7 +88,7 @@ func NewEngine(
 		history:     NewLedgerHistory(window),
 		chain:       &ChainReconciler{Window: window},
 		rewind:      NewPostgresRewinder(db, cursor),
-		deadLetters: NewDeadLetterStore(db),
+		deadLetters: deadLetters,
 		stopCh:      make(chan struct{}),
 		metrics:     metrics,
 		watchdog:    NewStallWatchdog(cfg.StallThreshold, nil),

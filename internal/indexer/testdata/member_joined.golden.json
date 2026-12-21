@@ -1,0 +1,11 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "MemberJoined",
+  "ledger": 123459,
+  "tx_hash": "tx-member-joined-123",
+  "payload": {
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "contribution_amount": 100,
+    "member": "GMEMBER123"
+  }
+}

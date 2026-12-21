@@ -136,6 +136,14 @@ func (s *service) Record(ctx context.Context, input RecordInput) (*Payout, error
 
 		// OnTime is true only if the round number is valid (1 <= round <= current round)
 		isOnTime = isOnTime && input.RoundNumber <= cir.CurrentRound
+
+		// Ensure the payout record's mode matches the circle's configured payout mode.
+		if input.PayoutType == "" && cir.PayoutType != "" {
+			input.PayoutType = PayoutType(cir.PayoutType)
+		}
+		if cir.PayoutType != "" && input.PayoutType != "" && string(input.PayoutType) != string(cir.PayoutType) {
+			return nil, fmt.Errorf("payout type %q does not match circle payout type %q", input.PayoutType, cir.PayoutType)
+		}
 	}
 
 	// Determine verification state — caller may override (e.g. indexer).

@@ -1,0 +1,11 @@
+{
+  "contract_id": "CCIRCLE1234567890",
+  "event_type": "DisputeRaised",
+  "ledger": 123466,
+  "tx_hash": "tx-dispute-raised-123",
+  "payload": {
+    "circle_id": "550e8400-e29b-41d4-a716-446655440000",
+    "evidence_hash": "sha256:deadbeef",
+    "member": "GMEMBER123"
+  }
+}

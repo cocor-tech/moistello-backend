@@ -433,19 +433,66 @@ func (h *CircleHandler) TriggerPayout(c *gin.Context) {
 		return
 	}
 
-	var req payout.RecordInput
+	var req struct {
+		RecipientID string            `json:"recipientId"`
+		RoundNumber int               `json:"roundNumber"`
+		Amount      float64           `json:"amount"`
+		FeeAmount   float64           `json:"feeAmount"`
+		TxnHash     string            `json:"txnHash"`
+		PayoutType  payout.PayoutType `json:"payoutType"`
+		DryRun      bool              `json:"dryRun"`
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	if err := validator.Validate.Struct(req); err != nil {
+	if req.DryRun {
+		var amtPtr, feePtr *float64
+		if req.Amount > 0 {
+			amt := req.Amount
+			amtPtr = &amt
+		}
+		if req.FeeAmount >= 0 {
+			fee := req.FeeAmount
+			feePtr = &fee
+		}
+		preview := h.buildPayoutPreview(cir, amtPtr, feePtr, req.RecipientID, req.RoundNumber)
+		response.OK(c, gin.H{"preview": preview})
+		return
+	}
+	if req.PayoutType == "" {
+		req.PayoutType = payout.PayoutType(cir.PayoutType)
+	}
+	if cir.PayoutType != "" && string(req.PayoutType) != string(cir.PayoutType) {
+		response.BadRequest(c, "payoutType does not match circle payout mode")
+		return
+	}
+
+	input := payout.RecordInput{
+		CircleID:    circleID,
+		RecipientID: req.RecipientID,
+		RoundNumber: req.RoundNumber,
+		Amount:      req.Amount,
+		FeeAmount:   req.FeeAmount,
+		TxnHash:     req.TxnHash,
+		PayoutType:  req.PayoutType,
+	}
+	if err := validator.Validate.Struct(input); err != nil {
 		response.ValidationErrors(c, "validation failed: "+err.Error())
 		return
 	}
-	req.CircleID = circleID
-	record, err := h.payoutService.Record(c.Request.Context(), req)
+	record, err := h.payoutService.Record(c.Request.Context(), input)
 	if err != nil {
-		response.InternalError(c, "failed to record payout: "+err.Error())
+		errMsg := err.Error()
+		if errors.Is(err, apperrors.ErrInvalidInput) ||
+			strings.Contains(errMsg, "invalid ") ||
+			strings.Contains(errMsg, "not a member") ||
+			strings.Contains(errMsg, "does not match") ||
+			strings.Contains(errMsg, "on-chain verification failed") {
+			response.BadRequest(c, errMsg)
+			return
+		}
+		response.InternalError(c, "failed to record payout: "+errMsg)
 		return
 	}
 	response.Created(c, gin.H{"payout": record, "status": cir.Status})
