@@ -98,6 +98,27 @@ func TestLoadEnvFile_MissingFile(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestLoadEnvFile_TableDrivenParsing(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{name: "export", line: "export MOISTELLO_TEST_TABLE=from-export", want: "from-export"},
+		{name: "quoted", line: `MOISTELLO_TEST_TABLE="quoted value"`, want: "quoted value"},
+		{name: "equals in value", line: "MOISTELLO_TEST_TABLE=part=two", want: "part=two"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MOISTELLO_TEST_TABLE", "")
+			path := filepath.Join(t.TempDir(), ".env")
+			require.NoError(t, os.WriteFile(path, []byte(tc.line+"\n"), 0o600))
+			require.NoError(t, loadEnvFile(path))
+			assert.Equal(t, tc.want, os.Getenv("MOISTELLO_TEST_TABLE"))
+		})
+	}
+}
+
 func TestReportResult_JSONValid(t *testing.T) {
 	out := captureStream(t, &os.Stdout, func() {
 		reportResult(true, true, "testnet", nil)
