@@ -479,6 +479,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("database.max_idle_conns", 10)
 	v.SetDefault("database.conn_max_lifetime", "30m")
 	v.SetDefault("redis.url", "redis://localhost:6379")
+	v.SetDefault("redis.db", 0)
 	v.SetDefault("redis.pool_size", 20)
 	v.SetDefault("rabbitmq.url", "amqp://guest:guest@localhost:5672/")
 	v.SetDefault("rabbitmq.exchange", "moistello.events")
@@ -570,6 +571,40 @@ func Load(path string) (*Config, error) {
 		if err != nil || len(raw) != 32 {
 			errs = append(errs, "config: security.encryption_key must be a 32-byte hex string")
 		}
+	}
+
+	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
+		errs = append(errs, "config: server.port must be between 1 and 65535")
+	}
+	if cfg.Server.HTTPRedirectPort < 1 || cfg.Server.HTTPRedirectPort > 65535 {
+		errs = append(errs, "config: server.http_redirect_port must be between 1 and 65535")
+	}
+	if cfg.Database.MaxOpenConns <= 0 {
+		errs = append(errs, "config: database.max_open_conns must be greater than zero")
+	}
+	if cfg.Database.MaxIdleConns < 0 {
+		errs = append(errs, "config: database.max_idle_conns must be zero or greater")
+	}
+	if cfg.Redis.DB < 0 {
+		errs = append(errs, "config: redis.db must be zero or greater")
+	}
+	if cfg.Redis.PoolSize <= 0 {
+		errs = append(errs, "config: redis.pool_size must be greater than zero")
+	}
+	if cfg.Indexer.BatchSize <= 0 {
+		errs = append(errs, "config: indexer.batch_size must be greater than zero")
+	}
+	if cfg.Tracing.SampleRate < 0 || cfg.Tracing.SampleRate > 1 {
+		errs = append(errs, "config: tracing.sample_rate must be between 0 and 1")
+	}
+	if cfg.RateLimit.Global <= 0 {
+		errs = append(errs, "config: rate_limit.global must be greater than zero")
+	}
+	if cfg.RateLimit.Authenticated <= 0 {
+		errs = append(errs, "config: rate_limit.authenticated must be greater than zero")
+	}
+	if cfg.RateLimit.Auth <= 0 {
+		errs = append(errs, "config: rate_limit.auth must be greater than zero")
 	}
 
 	if cfg.Security.Argon2Time <= 0 {
