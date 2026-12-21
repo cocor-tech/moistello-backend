@@ -1,6 +1,37 @@
 package circle
 
-import "github.com/moistello/backend/pkg/money"
+import (
+	"time"
+
+	"github.com/moistello/backend/pkg/money"
+)
+
+// GraceDeadline returns the exact timestamp at which the grace window ends
+// for a round due at dueAt. Payments at or before this instant are inside the
+// grace window and incur no late fee.
+func GraceDeadline(dueAt time.Time, gracePeriodHours int) time.Time {
+	if gracePeriodHours < 0 {
+		gracePeriodHours = 0
+	}
+	return dueAt.Add(time.Duration(gracePeriodHours) * time.Hour)
+}
+
+// IsWithinGracePeriod reports whether paidAt falls inside (or exactly at the
+// boundary of) the grace window ending at dueAt + gracePeriodHours.
+func IsWithinGracePeriod(dueAt, paidAt time.Time, gracePeriodHours int) bool {
+	return !paidAt.After(GraceDeadline(dueAt, gracePeriodHours))
+}
+
+// LateFeeForPayment computes the exact late fee in stroops for a contribution
+// paid at paidAt against a round due at dueAt with gracePeriodHours. Payments
+// at or before the grace deadline incur zero fee; payments strictly after the
+// grace deadline incur LateFee(contribution, lateFeePercent).
+func LateFeeForPayment(contribution money.Money, lateFeePercent float64, dueAt, paidAt time.Time, gracePeriodHours int) (money.Money, error) {
+	if IsWithinGracePeriod(dueAt, paidAt, gracePeriodHours) {
+		return money.Zero(), nil
+	}
+	return LateFee(contribution, lateFeePercent)
+}
 
 // LateFee returns lateFeePercent of the contribution, rounded to the nearest stroop.
 func LateFee(contribution money.Money, lateFeePercent float64) (money.Money, error) {

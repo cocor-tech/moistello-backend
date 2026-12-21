@@ -397,6 +397,7 @@ func TestCircleService_ProcessMissedContributions(t *testing.T) {
 	repo.On("FindByID", ctx, cid).Return(c, nil)
 	repo.On("GetMembers", ctx, cid).Return(members, nil)
 	repo.On("GetContributionsByCircleAndRound", ctx, cid, roundNumber).Return(contributions, nil)
+	repo.On("GetPenaltiesByCircle", ctx, cid).Return([]circle.Penalty{}, nil)
 
 	// Expected penalty for user2
 	repo.On("CreatePenalty", ctx, mock.MatchedBy(func(p *circle.Penalty) bool {
