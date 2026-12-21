@@ -218,6 +218,64 @@ func TestCircleHandler_JoinCircle_Success(t *testing.T) {
 	repo.AssertExpectations(t)
 }
 
+func TestCircleHandler_ExitCircle_Success(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	repo := new(circleMocks.Repository)
+	svc := circle.NewService(repo, nil, circle.Dependencies{})
+	cid, uid, organizerID := uuid.New(), uuid.New(), uuid.New()
+	repo.On("FindByID", mock.Anything, cid).Return(&circle.Circle{
+		ID: cid, OrganizerID: organizerID, Status: circle.CircleStatusActive,
+	}, nil)
+	repo.On("FindMemberByCircleAndUser", mock.Anything, cid, uid).Return(&circle.CircleMember{
+		CircleID: cid, UserID: uid, Status: circle.MemberStatusActive,
+	}, nil)
+	repo.On("UpdateMemberStatus", mock.Anything, cid, uid, circle.MemberStatusExited).Return(nil)
+
+	h := handler.NewCircleHandler(svc, nil, nil, nil)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", uid.String())
+		c.Next()
+	})
+	r.POST("/circles/:id/exit", h.ExitCircle)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/circles/"+cid.String()+"/exit", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"success":true`)
+	repo.AssertExpectations(t)
+}
+
+func TestCircleHandler_ExitCircle_OrganizerError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	repo := new(circleMocks.Repository)
+	svc := circle.NewService(repo, nil, circle.Dependencies{})
+	cid, uid := uuid.New(), uuid.New()
+	repo.On("FindByID", mock.Anything, cid).Return(&circle.Circle{
+		ID: cid, OrganizerID: uid,
+	}, nil)
+
+	h := handler.NewCircleHandler(svc, nil, nil, nil)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", uid.String())
+		c.Next()
+	})
+	r.POST("/circles/:id/exit", h.ExitCircle)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/circles/"+cid.String()+"/exit", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	repo.AssertExpectations(t)
+	repo.AssertNotCalled(t, "UpdateMemberStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
 func TestCircleHandler_JoinCircle_CircleFull(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -272,6 +330,85 @@ func TestCircleHandler_GetMembers(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.Contains(t, w.Body.String(), "members")
 	repo.AssertExpectations(t)
+}
+
+func TestCircleHandler_UpdateCircle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("success", func(t *testing.T) {
+		repo := new(circleMocks.Repository)
+		svc := circle.NewService(repo, nil, circle.Dependencies{})
+		circleID := uuid.New()
+		organizerID := uuid.New()
+		circ := &circle.Circle{
+			ID:          circleID,
+			Name:        "Old Name",
+			OrganizerID: organizerID,
+			Status:      circle.CircleStatusPending,
+		}
+		repo.On("FindByID", mock.Anything, circleID).Return(circ, nil)
+		repo.On("Update", mock.Anything, mock.AnythingOfType("*circle.Circle")).Return(nil)
+
+		h := handler.NewCircleHandler(svc, nil, nil, nil)
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set("userID", organizerID.String())
+			c.Next()
+		})
+		r.PUT("/circles/:id", h.UpdateCircle)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/circles/"+circleID.String(), bytes.NewBufferString(`{"name":"Renamed Circle"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), "Renamed Circle")
+		repo.AssertExpectations(t)
+	})
+
+	t.Run("invalid JSON", func(t *testing.T) {
+		repo := new(circleMocks.Repository)
+		svc := circle.NewService(repo, nil, circle.Dependencies{})
+
+		h := handler.NewCircleHandler(svc, nil, nil, nil)
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set("userID", uuid.NewString())
+			c.Next()
+		})
+		r.PUT("/circles/:id", h.UpdateCircle)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/circles/"+uuid.NewString(), bytes.NewBufferString(`{"name":`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+
+	t.Run("service update error", func(t *testing.T) {
+		repo := new(circleMocks.Repository)
+		svc := circle.NewService(repo, nil, circle.Dependencies{})
+		circleID := uuid.New()
+		repo.On("FindByID", mock.Anything, circleID).Return(nil, apperrors.ErrInternal)
+
+		h := handler.NewCircleHandler(svc, nil, nil, nil)
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set("userID", uuid.NewString())
+			c.Next()
+		})
+		r.PUT("/circles/:id", h.UpdateCircle)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/circles/"+circleID.String(), bytes.NewBufferString(`{"name":"Renamed Circle"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		repo.AssertExpectations(t)
+	})
 }
 
 func TestCircleHandler_CancelCircle_Success(t *testing.T) {

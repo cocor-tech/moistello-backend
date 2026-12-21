@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -66,10 +65,6 @@ type ServerConfig struct {
 	// by the Gin route pattern (e.g. "/v1/wallets/withdraw"). Use it for
 	// endpoints that legitimately accept larger payloads than the default.
 	MaxBodyBytesRoutes map[string]int64 `mapstructure:"max_body_bytes_routes"`
-	// WebSocketMaxMessageSize caps each inbound WebSocket frame, per connection
-	// (#461). A larger frame closes the socket with 1009. Zero falls back to
-	// websocket.DefaultMaxMessageSize (4 KB).
-	WebSocketMaxMessageSize int64 `mapstructure:"websocket_max_message_size"`
 }
 
 type DatabaseConfig struct {
@@ -477,7 +472,6 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("server.shutdown_timeout", "30s")
 	v.SetDefault("server.max_body_bytes", 4*1024*1024)
 	v.SetDefault("server.max_body_bytes_routes", map[string]int64{})
-	v.SetDefault("server.websocket_max_message_size", 4096)
 	// No default DATABASE_URL: the env var DATABASE_URL (mapped to MOISTELLO_DATABASE_URL)
 	// must be set explicitly. An empty URL will cause a clear startup failure rather than
 	// silently connecting with plaintext credentials and SSL disabled.
@@ -485,6 +479,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("database.max_idle_conns", 10)
 	v.SetDefault("database.conn_max_lifetime", "30m")
 	v.SetDefault("redis.url", "redis://localhost:6379")
+	v.SetDefault("redis.db", 0)
 	v.SetDefault("redis.pool_size", 20)
 	v.SetDefault("rabbitmq.url", "amqp://guest:guest@localhost:5672/")
 	v.SetDefault("rabbitmq.exchange", "moistello.events")
@@ -578,6 +573,40 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
+	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
+		errs = append(errs, "config: server.port must be between 1 and 65535")
+	}
+	if cfg.Server.HTTPRedirectPort < 1 || cfg.Server.HTTPRedirectPort > 65535 {
+		errs = append(errs, "config: server.http_redirect_port must be between 1 and 65535")
+	}
+	if cfg.Database.MaxOpenConns <= 0 {
+		errs = append(errs, "config: database.max_open_conns must be greater than zero")
+	}
+	if cfg.Database.MaxIdleConns < 0 {
+		errs = append(errs, "config: database.max_idle_conns must be zero or greater")
+	}
+	if cfg.Redis.DB < 0 {
+		errs = append(errs, "config: redis.db must be zero or greater")
+	}
+	if cfg.Redis.PoolSize <= 0 {
+		errs = append(errs, "config: redis.pool_size must be greater than zero")
+	}
+	if cfg.Indexer.BatchSize <= 0 {
+		errs = append(errs, "config: indexer.batch_size must be greater than zero")
+	}
+	if cfg.Tracing.SampleRate < 0 || cfg.Tracing.SampleRate > 1 {
+		errs = append(errs, "config: tracing.sample_rate must be between 0 and 1")
+	}
+	if cfg.RateLimit.Global <= 0 {
+		errs = append(errs, "config: rate_limit.global must be greater than zero")
+	}
+	if cfg.RateLimit.Authenticated <= 0 {
+		errs = append(errs, "config: rate_limit.authenticated must be greater than zero")
+	}
+	if cfg.RateLimit.Auth <= 0 {
+		errs = append(errs, "config: rate_limit.auth must be greater than zero")
+	}
+
 	if cfg.Security.Argon2Time <= 0 {
 		errs = append(errs, "config: security.argon2_time must be greater than zero")
 	}
@@ -614,63 +643,7 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-func loadDotEnv() {
-	for _, candidate := range []string{".env", ".env.local", "config/.env"} {
-		if err := loadEnvFile(candidate); err != nil {
-			panic(fmt.Errorf("config: loading %s: %w", candidate, err))
-		}
-	}
-}
 
-func loadEnvFile(path string) (err error) {
-	cleanPath := filepath.Clean(path)
-	if strings.Contains(cleanPath, "..") {
-		return fmt.Errorf("invalid path traversal: %s", path)
-	}
-	// #nosec G304 -- path is validated to prevent path traversal and restricted to known safe dotfiles.
-	f, err := os.Open(cleanPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("closing %s: %w", path, closeErr)
-		}
-	}()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "" {
-			continue
-		}
-		if len(value) >= 2 {
-			if (strings.HasPrefix(value, "\"") && strings.HasSuffix(value, "\"")) || (strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'")) {
-				value = value[1 : len(value)-1]
-			}
-		}
-		if _, exists := os.LookupEnv(key); exists {
-			continue
-		}
-		if err := os.Setenv(key, value); err != nil {
-			return err
-		}
-	}
-	return scanner.Err()
-}
 func mustBindEnv(v *viper.Viper, key string, envNames ...string) {
 	args := append([]string{key}, envNames...)
 	if err := v.BindEnv(args...); err != nil {
@@ -706,6 +679,7 @@ func CollectRequiredText(errs *[]string, current, path, field, pathField string)
 	return strings.TrimSpace(string(data))
 }
 
+
 // readConfiguredFile is the single file-read boundary for key material. The
 // path is supplied by an operator through configuration, not by a request;
 // keeping the read here makes that trust boundary explicit for static tools.
@@ -716,6 +690,7 @@ func readConfiguredFile(path string) ([]byte, error) {
 	// #nosec G304 -- this path is operator-controlled configuration, never request input.
 	return os.ReadFile(path)
 }
+
 
 func checkMainnetIssues(cfg *Config) []string {
 	const (
@@ -747,6 +722,7 @@ func checkMainnetIssues(cfg *Config) []string {
 	}
 	return nil
 }
+
 
 // ValidateSecrets performs pre-deploy validation that all required secrets are present.
 // Call this before any sensitive operations to fail fast with clear error messages.

@@ -61,7 +61,7 @@ func NewSubmitter(rpcURL, horizonURL string) *Submitter {
 	return &Submitter{
 		rpcURL:     rpcURL,
 		horizonURL: horizonURL,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: NewHTTPClient(30 * time.Second),
 	}
 }
 

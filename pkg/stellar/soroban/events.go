@@ -12,6 +12,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/moistello/backend/pkg/stellar"
 	"github.com/moistello/backend/pkg/tracing"
 	"github.com/rs/zerolog/log"
 )
@@ -48,7 +49,7 @@ type EventsClient struct {
 func NewEventsClient(rpcURL string) *EventsClient {
 	return &EventsClient{
 		rpcURL:     rpcURL,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: stellar.NewHTTPClient(30 * time.Second),
 	}
 }
 
