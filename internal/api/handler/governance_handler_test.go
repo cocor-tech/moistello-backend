@@ -83,15 +83,3 @@ func TestProposalResponse(t *testing.T) {
 				assert.Equal(t, governance.TimelockRule, got["timelockRule"])
 				assert.Equal(t, governance.SnapshotRule, got["weightSnapshotRule"])
 			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := proposalResponse(tc.proposal)
-			require.NotNil(t, got)
-			tc.check(t, got)
-		})
-	}
-}

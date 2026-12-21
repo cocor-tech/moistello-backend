@@ -52,6 +52,13 @@ type Client struct {
 	reconnectAfter atomic.Int64
 	subscribeLimit tokenBucket
 	maxMessageSize int64
+
+	// Optional per-client heartbeat overrides; zero values fall back to the
+	// package defaults (writeWait, pongWait, pingPeriod, maxMissedPings).
+	writeWait      time.Duration
+	pongWait       time.Duration
+	pingPeriod     time.Duration
+	maxMissedPings int32
 }
 
 // NewClient creates a new Client bound to the given Hub and WebSocket
@@ -74,6 +81,34 @@ func (c *Client) SetMaxMessageSize(size int64) {
 	if size > 0 {
 		c.maxMessageSize = size
 	}
+}
+
+func (c *Client) effectiveWriteWait() time.Duration {
+	if c.writeWait > 0 {
+		return c.writeWait
+	}
+	return writeWait
+}
+
+func (c *Client) effectivePongWait() time.Duration {
+	if c.pongWait > 0 {
+		return c.pongWait
+	}
+	return pongWait
+}
+
+func (c *Client) effectivePingPeriod() time.Duration {
+	if c.pingPeriod > 0 {
+		return c.pingPeriod
+	}
+	return pingPeriod
+}
+
+func (c *Client) effectiveMaxMissedPings() int32 {
+	if c.maxMissedPings > 0 {
+		return c.maxMissedPings
+	}
+	return maxMissedPings
 }
 
 // Close asks the connection to shut down cleanly: the write pump sends a
@@ -118,7 +153,7 @@ func (c *Client) Disconnect() {
 func (c *Client) Kick(code int, reason string) {
 	c.closeOnce.Do(func() {
 		if c.Conn != nil {
-			c.logError("set close deadline", c.Conn.SetWriteDeadline(time.Now().Add(writeWait)))
+			c.logError("set close deadline", c.Conn.SetWriteDeadline(time.Now().Add(c.effectiveWriteWait())))
 			c.logError("write close message", c.Conn.WriteMessage(websocket.CloseMessage,
 				websocket.FormatCloseMessage(code, reason)))
 			c.logError("close", c.Conn.Close())
@@ -144,7 +179,7 @@ func (c *Client) ReadPump() {
 	}()
 
 	c.Conn.SetReadLimit(c.maxMessageSize)
-	if err := c.Conn.SetReadDeadline(time.Now().Add(pongWait)); err != nil {
+	if err := c.Conn.SetReadDeadline(time.Now().Add(c.effectivePongWait())); err != nil {
 		log.Warn().Err(err).Str("clientID", c.ID).Msg("failed to set websocket read deadline")
 		return
 	}
@@ -152,7 +187,7 @@ func (c *Client) ReadPump() {
 		c.missedPings.Store(0)
 		// A failed deadline means the connection is unusable; returning the
 		// error ends the read loop in ReadPump.
-		return c.Conn.SetReadDeadline(time.Now().Add(pongWait))
+		return c.Conn.SetReadDeadline(time.Now().Add(c.effectivePongWait()))
 	})
 
 	for {
@@ -184,7 +219,7 @@ func (c *Client) ReadPump() {
 // If 3 consecutive pings pass without a pong/heartbeat response, the connection
 // is closed to clean up stale connections.
 func (c *Client) WritePump() {
-	ticker := time.NewTicker(pingPeriod)
+	ticker := time.NewTicker(c.effectivePingPeriod())
 	defer func() {
 		ticker.Stop()
 		c.logError("close after write", c.Conn.Close())
@@ -194,7 +229,7 @@ func (c *Client) WritePump() {
 		select {
 		case <-c.closing:
 			// Server is shutting down: tell the peer to reconnect elsewhere.
-			c.logError("set shutdown deadline", c.Conn.SetWriteDeadline(time.Now().Add(writeWait)))
+			c.logError("set shutdown deadline", c.Conn.SetWriteDeadline(time.Now().Add(c.effectiveWriteWait())))
 			delay := time.Duration(c.reconnectAfter.Load())
 			if delay <= 0 {
 				delay = reconnectDelay(reconnectSpread(0))
@@ -203,7 +238,7 @@ func (c *Client) WritePump() {
 				websocket.FormatCloseMessage(websocket.CloseGoingAway, shutdownCloseReason(delay))))
 			return
 		case msg, ok := <-c.Send:
-			if err := c.Conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+			if err := c.Conn.SetWriteDeadline(time.Now().Add(c.effectiveWriteWait())); err != nil {
 				log.Warn().Err(err).Str("clientID", c.ID).Msg("websocket write error")
 				return
 			}
@@ -217,7 +252,7 @@ func (c *Client) WritePump() {
 				return
 			}
 		case <-ticker.C:
-			if c.missedPings.Load() >= maxMissedPings {
+			if c.missedPings.Load() >= c.effectiveMaxMissedPings() {
 				metrics.WSStaleConnectionsClosedTotal.Inc()
 				log.Warn().Str("clientID", c.ID).Int32("missedPings", c.missedPings.Load()).
 					Msg("closing stale websocket connection due to missed pings")
@@ -225,7 +260,7 @@ func (c *Client) WritePump() {
 			}
 			c.missedPings.Add(1)
 
-			if err := c.Conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+			if err := c.Conn.SetWriteDeadline(time.Now().Add(c.effectiveWriteWait())); err != nil {
 				return
 			}
 			if err := c.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {

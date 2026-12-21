@@ -40,6 +40,18 @@ func (h traceIDHook) Run(e *zerolog.Event, level zerolog.Level, msg string) {
 	}
 }
 
+// RequestIDFromContext returns the request correlation ID stored in ctx, or
+// an empty string if none is present.
+func RequestIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if reqID, ok := ctx.Value(RequestIDKey).(string); ok {
+		return reqID
+	}
+	return ""
+}
+
 // Ctx extracts a zerolog.Logger from context, enriched with request-scoped fields.
 func Ctx(ctx context.Context) zerolog.Logger {
 	if ctx == nil {

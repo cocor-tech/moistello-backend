@@ -26,9 +26,17 @@ func NewClient(horizonURL, sorobanRPCURL, networkPassphrase string) *Client {
 		horizonURL:        horizonURL,
 		sorobanRPCURL:     sorobanRPCURL,
 		networkPassphrase: networkPassphrase,
-		httpClient:        &http.Client{Timeout: 30 * time.Second},
+		httpClient:        NewHTTPClient(30 * time.Second),
 		cb:                NewCircuitBreaker("horizon", DefaultCircuitBreakerConfig()),
 	}
+}
+
+func (c *Client) doGet(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.httpClient.Do(req)
 }
 
 type HorizonAccountResponse struct {
@@ -49,7 +57,7 @@ func (c *Client) GetAccount(ctx context.Context, address string) (account *Horiz
 
 	err = c.cb.Execute(ctx, func() error {
 		url := fmt.Sprintf("%s/accounts/%s", c.horizonURL, address)
-		resp, err := c.httpClient.Get(url)
+		resp, err := c.doGet(ctx, url)
 		if err != nil {
 			return fmt.Errorf("horizon request: %w", err)
 		}
@@ -87,7 +95,7 @@ func (c *Client) GetTransaction(ctx context.Context, txnHash string) (result map
 
 	err = c.cb.Execute(ctx, func() error {
 		url := fmt.Sprintf("%s/transactions/%s", c.horizonURL, txnHash)
-		resp, err := c.httpClient.Get(url)
+		resp, err := c.doGet(ctx, url)
 		if err != nil {
 			return err
 		}
@@ -169,7 +177,7 @@ func (c *Client) getTransactionOperations(ctx context.Context, txnHash string) (
 	}
 
 	url := fmt.Sprintf("%s/transactions/%s/operations?limit=200", c.horizonURL, txnHash)
-	resp, err := c.httpClient.Get(url)
+	resp, err := c.doGet(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("horizon request: %w", err)
 	}
