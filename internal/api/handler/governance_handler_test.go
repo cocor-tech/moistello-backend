@@ -4,61 +4,64 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/moistello/backend/internal/domain/governance"
 )
 
 func TestProposalResponse(t *testing.T) {
-	t.Parallel()
-
-	now := time.Now().UTC().Truncate(time.Second)
-	execAt := now.Add(24 * time.Hour)
-	cancelledAt := now.Add(2 * time.Hour)
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	executedAt := now.Add(48 * time.Hour)
+	executableAt := now.Add(24 * time.Hour)
+	cancelledAt := now.Add(12 * time.Hour)
 	snapshotAt := now.Add(-1 * time.Hour)
+
+	proposalID := uuid.New()
+	creatorID := uuid.New()
+	voterID := uuid.New()
 
 	tests := []struct {
 		name     string
 		proposal *governance.Proposal
-		check    func(t *testing.T, got map[string]any)
+		assertFn func(t *testing.T, got map[string]any)
 	}{
 		{
-			name: "populated proposal",
+			name: "full proposal with timelock and snapshot fields",
 			proposal: &governance.Proposal{
-				ID:                  "prop-1",
+				ID:                  proposalID,
 				Title:               "Increase Quorum",
 				Description:         "Raise quorum to 60%",
-				ProposalType:        "parameter",
-				CreatorID:           "user-1",
-				Status:              "active",
+				ProposalType:        "parameter_change",
+				CreatorID:           creatorID,
+				Status:              governance.ProposalStatusPassed,
 				ForVotes:            10,
 				AgainstVotes:        2,
-				ForWeight:           100.5,
-				AgainstWeight:       20.0,
-				ExecutedAt:          &now,
-				ExecutableAt:        &execAt,
+				ForWeight:           1000,
+				AgainstWeight:       200,
+				ExecutedAt:          &executedAt,
+				ExecutableAt:        &executableAt,
 				CancelledAt:         &cancelledAt,
 				CancellationVotes:   1,
 				CreatedAt:           now,
 				UpdatedAt:           now,
 				SnapshotAt:          &snapshotAt,
-				SnapshotTotalWeight: 120.5,
-				WeightSnapshot:      map[string]float64{"user-1": 100.5},
+				SnapshotTotalWeight: 1500,
+				WeightSnapshot:      map[uuid.UUID]int64{voterID: 500},
 			},
-			check: func(t *testing.T, got map[string]any) {
-				assert.Equal(t, "prop-1", got["id"])
+			assertFn: func(t *testing.T, got map[string]any) {
+				assert.Equal(t, proposalID, got["id"])
 				assert.Equal(t, "Increase Quorum", got["title"])
 				assert.Equal(t, "Raise quorum to 60%", got["description"])
-				assert.Equal(t, "parameter", got["proposalType"])
-				assert.Equal(t, "user-1", got["creatorId"])
-				assert.Equal(t, "active", got["status"])
+				assert.Equal(t, "parameter_change", got["proposalType"])
+				assert.Equal(t, creatorID, got["creatorId"])
+				assert.Equal(t, governance.ProposalStatusPassed, got["status"])
 				assert.Equal(t, 10, got["forVotes"])
 				assert.Equal(t, 2, got["againstVotes"])
-				assert.Equal(t, 100.5, got["forWeight"])
-				assert.Equal(t, 20.0, got["againstWeight"])
-				assert.Equal(t, &now, got["executedAt"])
-				assert.Equal(t, &execAt, got["executableAt"])
+				assert.Equal(t, int64(1000), got["forWeight"])
+				assert.Equal(t, int64(200), got["againstWeight"])
+				assert.Equal(t, &executedAt, got["executedAt"])
+				assert.Equal(t, &executableAt, got["executableAt"])
 				assert.Equal(t, &cancelledAt, got["cancelledAt"])
 				assert.Equal(t, 1, got["cancellationVotes"])
 				assert.Equal(t, now, got["createdAt"])
@@ -66,20 +69,40 @@ func TestProposalResponse(t *testing.T) {
 				assert.Equal(t, governance.TimelockRule, got["timelockRule"])
 				assert.Equal(t, governance.SnapshotRule, got["weightSnapshotRule"])
 				assert.Equal(t, &snapshotAt, got["snapshotAt"])
-				assert.Equal(t, 120.5, got["snapshotTotalWeight"])
-				assert.Equal(t, map[string]float64{"user-1": 100.5}, got["weightSnapshot"])
+				assert.Equal(t, int64(1500), got["snapshotTotalWeight"])
+				assert.Equal(t, map[uuid.UUID]int64{voterID: 500}, got["weightSnapshot"])
 			},
 		},
 		{
-			name:     "zero-value proposal",
-			proposal: &governance.Proposal{},
-			check: func(t *testing.T, got map[string]any) {
-				assert.Equal(t, "", got["id"])
-				assert.Equal(t, 0, got["forVotes"])
+			name: "minimal proposal with nil optional fields",
+			proposal: &governance.Proposal{
+				ID:        proposalID,
+				Title:     "Minimal",
+				Status:    governance.ProposalStatusPending,
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+			assertFn: func(t *testing.T, got map[string]any) {
+				assert.Equal(t, proposalID, got["id"])
+				assert.Equal(t, "Minimal", got["title"])
+				assert.Equal(t, governance.ProposalStatusPending, got["status"])
 				assert.Nil(t, got["executedAt"])
 				assert.Nil(t, got["executableAt"])
 				assert.Nil(t, got["cancelledAt"])
 				assert.Nil(t, got["snapshotAt"])
+				assert.Nil(t, got["weightSnapshot"])
+				assert.Equal(t, 0, got["forVotes"])
+				assert.Equal(t, int64(0), got["snapshotTotalWeight"])
 				assert.Equal(t, governance.TimelockRule, got["timelockRule"])
 				assert.Equal(t, governance.SnapshotRule, got["weightSnapshotRule"])
 			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := proposalResponse(tc.proposal)
+			tc.assertFn(t, got)
+		})
+	}
+}
