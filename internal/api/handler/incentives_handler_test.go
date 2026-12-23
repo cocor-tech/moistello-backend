@@ -71,6 +71,13 @@ type stubIncentivesService struct {
 	lastGrantFirstDepositUser   string
 	lastGrantFirstDepositAmount float64
 
+	grantMatchIncentive  *incentives.Incentive
+	grantMatchErr        error
+	grantMatchCalled     bool
+	lastGrantMatchUser   string
+	lastGrantMatchCircle string
+	lastGrantMatchAmount float64
+
 	lastUserID        string
 	lastClaimID       string
 	claimErr          error
@@ -108,8 +115,12 @@ func (s *stubIncentivesService) CalculateContributionMatch(_ context.Context, us
 	s.lastMatchAmount = amount
 	return s.matchResult, s.matchErr
 }
-func (s *stubIncentivesService) GrantContributionMatch(context.Context, string, string, float64) (*incentives.Incentive, error) {
-	return nil, nil
+func (s *stubIncentivesService) GrantContributionMatch(_ context.Context, userID, circleID string, amount float64) (*incentives.Incentive, error) {
+	s.grantMatchCalled = true
+	s.lastGrantMatchUser = userID
+	s.lastGrantMatchCircle = circleID
+	s.lastGrantMatchAmount = amount
+	return s.grantMatchIncentive, s.grantMatchErr
 }
 func (s *stubIncentivesService) GrantFirstDepositBonus(_ context.Context, userID string, depositAmount float64) (*incentives.Incentive, error) {
 	s.lastGrantFirstDepositUser = userID
@@ -975,6 +986,99 @@ func TestIncentivesHandler_GrantCircleCompletionReward(t *testing.T) {
 				assert.Equal(t, incentives.IncentiveStatusPending, resp.Data.Status)
 				assert.Equal(t, 50.0, resp.Data.Amount)
 				assert.Equal(t, "USDC", resp.Data.Currency)
+			} else {
+				var errResp struct {
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+				assert.Contains(t, errResp.Message, tc.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestGrantContributionMatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	incentiveID := uuid.New()
+	userUUID := uuid.New()
+	circleUUID := uuid.New()
+	incentive := &incentives.Incentive{
+		ID:       incentiveID,
+		UserID:   userUUID,
+		CircleID: circleUUID,
+		Type:     incentives.IncentiveTypeContributionMatch,
+		Status:   incentives.IncentiveStatusPending,
+		Amount:   12.5,
+		Currency: "USDC",
+	}
+
+	tests := []struct {
+		name       string
+		body       string
+		serviceErr error
+		wantStatus int
+		wantCalled bool
+		wantErrMsg string
+	}{
+		{
+			name:       "valid request returns created incentive",
+			body:       `{"userId":"` + userUUID.String() + `","circleId":"` + circleUUID.String() + `","amount":25}`,
+			wantStatus: http.StatusOK,
+			wantCalled: true,
+		},
+		{
+			name:       "missing userId is rejected before service call",
+			body:       `{"circleId":"` + circleUUID.String() + `","amount":25}`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantErrMsg: "Invalid request body",
+		},
+		{
+			name:       "non-positive amount is rejected before service call",
+			body:       `{"userId":"` + userUUID.String() + `","circleId":"` + circleUUID.String() + `","amount":0}`,
+			wantStatus: http.StatusBadRequest,
+			wantCalled: false,
+			wantErrMsg: "Invalid request body",
+		},
+		{
+			name:       "service failure returns 400",
+			body:       `{"userId":"` + userUUID.String() + `","circleId":"` + circleUUID.String() + `","amount":25}`,
+			serviceErr: errors.New("no match amount calculated"),
+			wantStatus: http.StatusBadRequest,
+			wantCalled: true,
+			wantErrMsg: "Failed to grant contribution match",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubIncentivesService{
+				grantMatchIncentive: incentive,
+				grantMatchErr:       tc.serviceErr,
+			}
+			h := handler.NewIncentivesHandler(svc)
+			r := gin.New()
+			r.POST("/incentives/contribution-match", h.GrantContributionMatch)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/incentives/contribution-match", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, tc.wantCalled, svc.grantMatchCalled)
+			if tc.wantCalled {
+				assert.Equal(t, userUUID.String(), svc.lastGrantMatchUser)
+				assert.Equal(t, circleUUID.String(), svc.lastGrantMatchCircle)
+				assert.Equal(t, 25.0, svc.lastGrantMatchAmount)
+			}
+			if tc.wantStatus == http.StatusOK {
+				var resp struct {
+					Data incentives.Incentive `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal(t, incentiveID, resp.Data.ID)
+				assert.Equal(t, 12.5, resp.Data.Amount)
 			} else {
 				var errResp struct {
 					Message string `json:"message"`
