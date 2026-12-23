@@ -42,7 +42,7 @@ type Message struct {
 // Deliver POSTs the message payload to the registered target with an
 // HMAC-SHA256 signature header, retrying with exponential backoff. It returns
 // an error only after maxRetries exhausted attempts, which lets the queue
-// consumer nack the message.
+// consumer nack the message.     
 func (m Message) Deliver(ctx context.Context, httpClient *http.Client) error {
 	backoff := 100 * time.Millisecond
 
