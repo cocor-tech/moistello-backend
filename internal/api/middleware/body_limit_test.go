@@ -251,3 +251,95 @@ func TestBodyLimit_RequestAfterRejectionSucceeds(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "small", w.Body.String())
 }
+
+// Boundary: a body of exactly the cap is allowed on POST and PATCH, and one
+// byte over is refused with the typed 413 — declared and chunked alike. The
+// pre-existing cases only sampled well under / well over the cap.
+func TestBodyLimit_ExactBoundary(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPatch} {
+		for _, declared := range []bool{true, false} {
+			r := newBodyLimitEngine(t, 1024, nil)
+			r.Handle(method, "/v1/things", func(c *gin.Context) {
+				body, err := io.ReadAll(c.Request.Body)
+				if err != nil {
+					return // silent: BodyLimit substitutes the typed 413
+				}
+				c.String(http.StatusOK, strconv.Itoa(len(body)))
+			})
+
+			var reader io.Reader = strings.NewReader(strings.Repeat("a", 1024))
+			if !declared {
+				reader = unknownLengthReader{reader}
+			}
+			req := httptest.NewRequest(method, "/v1/things", reader)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusOK, w.Code, "%s declared=%v at exactly the cap", method, declared)
+			assert.Equal(t, "1024", w.Body.String())
+
+			reader = strings.NewReader(strings.Repeat("a", 1025))
+			if !declared {
+				reader = unknownLengthReader{reader}
+			}
+			req = httptest.NewRequest(method, "/v1/things", reader)
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			assertTooLarge(t, w, 1024)
+		}
+	}
+}
+
+// A chunked oversized body must still 413 when the handler never reads it
+// and stays silent; enforcement cannot depend on the handler draining.
+func TestBodyLimit_RejectsUnreadChunkedOversizedBody(t *testing.T) {
+	r := newBodyLimitEngine(t, 1024, nil)
+	r.POST("/v1/things", func(c *gin.Context) {})
+	r.PATCH("/v1/things", func(c *gin.Context) {})
+
+	for _, method := range []string{http.MethodPost, http.MethodPatch} {
+		req := httptest.NewRequest(method, "/v1/things",
+			unknownLengthReader{strings.NewReader(strings.Repeat("a", 4096))})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		assertTooLarge(t, w, 1024)
+	}
+}
+
+// Same for a handler that reads only a prefix (e.g. a decoder stopping at
+// the end of the first JSON value) and stays silent.
+func TestBodyLimit_RejectsPartiallyReadChunkedOversizedBody(t *testing.T) {
+	r := newBodyLimitEngine(t, 1024, nil)
+	r.POST("/v1/things", func(c *gin.Context) {
+		_, _ = io.ReadFull(c.Request.Body, make([]byte, 16))
+	})
+
+	w := postJSON(r, "/v1/things", strings.Repeat("a", 4096), false)
+	assertTooLarge(t, w, 1024)
+}
+
+// Negative control for the drain: an unread chunked body within the cap is
+// not rejected.
+func TestBodyLimit_AllowsUnreadChunkedBodyWithinLimit(t *testing.T) {
+	r := newBodyLimitEngine(t, 1024, nil)
+	r.POST("/v1/things", func(c *gin.Context) {})
+
+	w := postJSON(r, "/v1/things", strings.Repeat("a", 1024), false)
+	assert.NotEqual(t, http.StatusRequestEntityTooLarge, w.Code)
+}
+
+// The resolved cap is visible to upstream middleware even on the
+// declared-length fast path, where the handler never runs.
+func TestBodyLimit_EffectiveLimitSetOnDeclaredRejection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	var seen int64
+	r.Use(func(c *gin.Context) {
+		c.Next()
+		seen = EffectiveBodyLimit(c)
+	})
+	r.Use(BodyLimit(1024, nil))
+	r.POST("/v1/things", drainHandler)
+
+	assertTooLarge(t, postJSON(r, "/v1/things", strings.Repeat("a", 2048), true), 1024)
+	assert.Equal(t, int64(1024), seen)
+}
