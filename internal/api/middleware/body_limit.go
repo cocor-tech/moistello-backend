@@ -120,6 +120,9 @@ func BodyLimit(defaultLimit int64, overrides map[string]int64) gin.HandlerFunc {
 			limit = override
 		}
 
+		st := &bodyLimitState{limit: limit}
+		c.Set(BodyLimitStateKey, st)
+
 		// Reject on the declared length so the caller gets a typed 413
 		// straight away and the handler is never entered. Abort is required:
 		// returning without it lets Gin's own Next loop run the remaining
@@ -130,14 +133,27 @@ func BodyLimit(defaultLimit int64, overrides map[string]int64) gin.HandlerFunc {
 			return
 		}
 
-		st := &bodyLimitState{limit: limit}
-		c.Set(BodyLimitStateKey, st)
 		c.Request.Body = &limitedBody{
 			rc: http.MaxBytesReader(c.Writer, c.Request.Body, limit),
 			st: st,
 		}
 
 		c.Next()
+
+		// A chunked (undeclared-length) body only trips MaxBytesReader when
+		// something actually reads past the cap. A handler that read just a
+		// prefix — e.g. a JSON decoder that stopped at the end of the first
+		// value — or nothing at all, and then stayed silent, would otherwise
+		// turn an oversized payload into an empty 200. Drain the bounded
+		// remainder (MaxBytesReader stops at limit+1, so this cannot be made
+		// to read an unbounded body) so the cap is enforced on every
+		// POST/PATCH route, not only on routes whose handler drains the body.
+		// Skipped once a response is written: that response already stands
+		// (see below), and draining after an early auth/validation reject
+		// would only make the server read a body it has already refused.
+		if !st.exceeded && !c.Writer.Written() {
+			_, _ = io.Copy(io.Discard, c.Request.Body)
+		}
 
 		// The body was longer than the cap, so the handler saw a read error.
 		// Prefer its own response when it produced one — a deliberate 400
