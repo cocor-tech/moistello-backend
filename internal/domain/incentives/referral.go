@@ -70,63 +70,65 @@ func (s *service) ApplyReferralCode(ctx context.Context, userID string, code str
 		return err
 	}
 
-	// Check if user already used a referral
-	existingReferral, err := s.repo.FindByReferredID(ctx, uid)
-	if err == nil && existingReferral != nil {
-		return fmt.Errorf("user already used a referral code")
-	}
+	return s.repo.Transact(ctx, func(repo Repository) error {
+		existingReferral, err := repo.FindByReferredID(ctx, uid)
+		if err == nil && existingReferral != nil {
+			return ErrInviteeAlreadyReferred
+		}
 
-	// Find the referral by code
-	referral, err := s.repo.FindByReferralCode(ctx, code)
-	if err != nil {
-		return fmt.Errorf("invalid referral code: %w", err)
-	}
+		referral, err := repo.FindByReferralCode(ctx, code)
+		if err != nil {
+			return fmt.Errorf("invalid referral code: %w", err)
+		}
 
-	// Cannot refer yourself
-	if referral.ReferrerID == uid {
-		return fmt.Errorf("cannot refer yourself")
-	}
+		if referral.ReferrerID == uid {
+			return ErrSelfReferral
+		}
+		if referral.Status != "pending" || referral.ReferredID != uuid.Nil {
+			return ErrReferralCodeAlreadyUsed
+		}
 
-	// Check if referral is still available
-	if referral.Status != "pending" || referral.ReferredID != uuid.Nil {
-		return fmt.Errorf("referral code already used")
-	}
+		if err := ensureNoIncentive(ctx, repo, referral.ReferrerID, IncentiveTypeReferral, func(inc Incentive) bool {
+			return (inc.ReferenceID.Valid && inc.ReferenceID.String == code) ||
+				(inc.Metadata.Valid && inc.Metadata.String == uid.String())
+		}, ErrDuplicateReferralReward.Error()); err != nil {
+			return err
+		}
 
-	// Get config for bonus amount
-	config, err := s.repo.GetConfig(ctx)
-	if err != nil {
-		return fmt.Errorf("getting incentive config: %w", err)
-	}
+		config, err := repo.GetConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("getting incentive config: %w", err)
+		}
 
-	// Update referral with referred user
-	referral.ReferredID = uid
-	referral.Status = "completed"
-	now := time.Now().UTC()
-	referral.CompletedAt = sql.NullTime{Time: now, Valid: true}
-	referral.UpdatedAt = now
+		referral.ReferredID = uid
+		referral.Status = "completed"
+		now := time.Now().UTC()
+		referral.CompletedAt = sql.NullTime{Time: now, Valid: true}
+		referral.UpdatedAt = now
 
-	if err := s.repo.UpdateReferralStatus(ctx, referral.ID, "completed"); err != nil {
-		return fmt.Errorf("updating referral status: %w", err)
-	}
+		if err := repo.UpdateReferral(ctx, referral); err != nil {
+			return fmt.Errorf("updating referral status: %w", err)
+		}
 
-	// Grant bonus to referrer
-	incentive := &Incentive{
-		ID:          uuid.New(),
-		UserID:      referral.ReferrerID,
-		Type:        IncentiveTypeReferral,
-		Status:      IncentiveStatusPending,
-		Amount:      config.ReferralBonusAmount,
-		Currency:    config.ReferralBonusCurrency,
-		ReferenceID: sql.NullString{String: code, Valid: true},
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
+		incentive := &Incentive{
+			ID:          uuid.New(),
+			UserID:      referral.ReferrerID,
+			Type:        IncentiveTypeReferral,
+			Status:      IncentiveStatusPending,
+			Amount:      config.ReferralBonusAmount,
+			Currency:    config.ReferralBonusCurrency,
+			Metadata:    sql.NullString{String: uid.String(), Valid: true},
+			ReferenceID: sql.NullString{String: code, Valid: true},
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
 
-	if err := s.repo.CreateIncentive(ctx, incentive); err != nil {
-		return fmt.Errorf("creating referral incentive: %w", err)
-	}
+		if err := repo.CreateIncentive(ctx, incentive); err != nil {
+			return fmt.Errorf("creating referral incentive: %w", err)
+		}
 
-	return nil
+		return nil
+	})
 }
 
 func (s *service) GetReferrals(ctx context.Context, userID string) ([]Referral, error) {

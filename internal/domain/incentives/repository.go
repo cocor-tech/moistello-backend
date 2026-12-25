@@ -45,6 +45,7 @@ type Repository interface {
 }
 
 type mockRepository struct {
+	txMu                  sync.Mutex
 	mu                    sync.Mutex
 	referralCodeMap       map[string]*Referral
 	referrerUserMap       map[uuid.UUID]*Referral
@@ -108,13 +109,22 @@ func (m *mockRepository) UpdateReferral(ctx context.Context, ref *Referral) erro
 	defer m.mu.Unlock()
 	existing, exists := m.referralCodeMap[ref.ReferralCode]
 	if !exists {
-		return errors.New("not found")
+		return ErrReferralCodeNotFound
 	}
 	if existing.Status == "completed" || existing.ReferredID != uuid.Nil {
 		return ErrReferralCodeAlreadyUsed
 	}
+	if ref.ReferredID != uuid.Nil {
+		for _, other := range m.referralCodeMap {
+			if other.ReferredID == ref.ReferredID {
+				return ErrInviteeAlreadyReferred
+			}
+		}
+	}
 	existing.ReferredID = ref.ReferredID
 	existing.Status = ref.Status
+	existing.CompletedAt = ref.CompletedAt
+	existing.UpdatedAt = ref.UpdatedAt
 	m.updatedReferralStatus = ref.Status
 	return nil
 }
@@ -173,6 +183,17 @@ func (m *mockRepository) UpdateReferralStatus(ctx context.Context, id uuid.UUID,
 func (m *mockRepository) CreateIncentive(ctx context.Context, inc *Incentive) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if inc.Type == IncentiveTypeReferral {
+		for _, existing := range m.userIncentives {
+			if existing.Type != IncentiveTypeReferral {
+				continue
+			}
+			if (inc.ReferenceID.Valid && existing.ReferenceID.Valid && existing.ReferenceID.String == inc.ReferenceID.String) ||
+				(inc.Metadata.Valid && existing.Metadata.Valid && existing.Metadata.String == inc.Metadata.String) {
+				return ErrDuplicateReferralReward
+			}
+		}
+	}
 	m.createdIncentives = append(m.createdIncentives, *inc)
 	m.userIncentives = append(m.userIncentives, *inc)
 	return nil
@@ -342,7 +363,7 @@ func (m *mockRepository) CreateConfig(ctx context.Context, config *IncentiveConf
 }
 
 func (m *mockRepository) Transact(ctx context.Context, fn func(repo Repository) error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.txMu.Lock()
+	defer m.txMu.Unlock()
 	return fn(m)
 }

@@ -5,21 +5,37 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
+type pgQueryExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	GetContext(ctx context.Context, dest any, query string, args ...any) error
+	SelectContext(ctx context.Context, dest any, query string, args ...any) error
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 type postgresRepository struct {
-	db *sqlx.DB
+	db   *sqlx.DB
+	exec pgQueryExecer
 }
 
 func NewPostgresRepository(db *sqlx.DB) Repository {
-	return &postgresRepository{db: db}
+	return &postgresRepository{db: db, exec: db}
 }
 
 func NewRepository(db *sqlx.DB) Repository {
 	return NewPostgresRepository(db)
+}
+
+func (r *postgresRepository) q() pgQueryExecer {
+	if r.exec != nil {
+		return r.exec
+	}
+	return r.db
 }
 
 func (r *postgresRepository) Transact(ctx context.Context, fn func(repo Repository) error) (err error) {
@@ -36,8 +52,7 @@ func (r *postgresRepository) Transact(ctx context.Context, fn func(repo Reposito
 		}
 	}()
 
-	txRepo := &postgresRepository{db: r.db}
-	_ = txRepo // We can bind tx if needed, or implement tx wrapper. For completeness:
+	txRepo := &postgresRepository{db: r.db, exec: tx}
 	err = fn(txRepo)
 	if err != nil {
 		_ = tx.Rollback()
@@ -76,9 +91,12 @@ func (r *postgresRepository) GetReferrerByUserID(ctx context.Context, userID uui
 }
 
 func (r *postgresRepository) UpdateReferral(ctx context.Context, ref *Referral) error {
-	query := `UPDATE referrals SET referred_id = $1, status = $2 WHERE referral_code = $3 AND status = 'pending'`
-	res, err := r.db.ExecContext(ctx, query, ref.ReferredID, ref.Status, ref.ReferralCode)
+	query := `UPDATE referrals SET referred_id = $1, status = $2, completed_at = NOW(), updated_at = NOW() WHERE referral_code = $3 AND status = 'pending' AND NOT EXISTS (SELECT 1 FROM referrals r2 WHERE r2.referred_id = $1)`
+	res, err := r.q().ExecContext(ctx, query, ref.ReferredID, ref.Status, ref.ReferralCode)
 	if err != nil {
+		if strings.Contains(err.Error(), "uq_referrals_referred_id") {
+			return ErrInviteeAlreadyReferred
+		}
 		return err
 	}
 	rows, err := res.RowsAffected()
@@ -86,14 +104,20 @@ func (r *postgresRepository) UpdateReferral(ctx context.Context, ref *Referral) 
 		return err
 	}
 	if rows == 0 {
+		if existing, findErr := r.FindByReferredID(ctx, ref.ReferredID); findErr == nil && existing != nil {
+			return ErrInviteeAlreadyReferred
+		}
 		return ErrReferralCodeAlreadyUsed
 	}
 	return nil
 }
 
 func (r *postgresRepository) CreateIncentive(ctx context.Context, inc *Incentive) error {
-	query := `INSERT INTO incentives (id, user_id, type, status, amount, currency, reference_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())`
-	_, err := r.db.ExecContext(ctx, query, inc.ID, inc.UserID, inc.Type, inc.Status, inc.Amount, inc.Currency, inc.ReferenceID)
+	query := `INSERT INTO incentives (id, user_id, type, status, amount, currency, metadata, reference_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`
+	_, err := r.q().ExecContext(ctx, query, inc.ID, inc.UserID, inc.Type, inc.Status, inc.Amount, inc.Currency, inc.Metadata, inc.ReferenceID)
+	if err != nil && (strings.Contains(err.Error(), "uq_incentives_referral_") || strings.Contains(err.Error(), "duplicate key")) && inc.Type == IncentiveTypeReferral {
+		return ErrDuplicateReferralReward
+	}
 	return err
 }
 
@@ -128,7 +152,7 @@ func (r *postgresRepository) UpsertStreak(ctx context.Context, streak *SavingsSt
 func (r *postgresRepository) GetConfig(ctx context.Context) (*IncentiveConfig, error) {
 	var cfg IncentiveConfig
 	query := `SELECT referral_bonus_amount, referral_bonus_currency, circle_completion_bonus, circle_completion_currency, contribution_match_percent, contribution_match_max, streak_bonus_tier1, streak_bonus_tier2, streak_bonus_tier3 FROM incentive_configs LIMIT 1`
-	err := r.db.GetContext(ctx, &cfg, query)
+	err := r.q().GetContext(ctx, &cfg, query)
 	if err != nil {
 		// fallback default config
 		return &IncentiveConfig{
@@ -155,7 +179,7 @@ func (r *postgresRepository) UpdateConfig(ctx context.Context, config *Incentive
 func (r *postgresRepository) FindByReferralCode(ctx context.Context, code string) (*Referral, error) {
 	query := `SELECT id, referrer_id, COALESCE(referred_id, '00000000-0000-0000-0000-000000000000'), referral_code, status, created_at FROM referrals WHERE referral_code = $1 FOR UPDATE`
 	var ref Referral
-	err := r.db.GetContext(ctx, &ref, query, code)
+	err := r.q().GetContext(ctx, &ref, query, code)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrReferralCodeNotFound
@@ -168,14 +192,14 @@ func (r *postgresRepository) FindByReferralCode(ctx context.Context, code string
 func (r *postgresRepository) FindByReferrerID(ctx context.Context, userID uuid.UUID) ([]Referral, error) {
 	query := `SELECT id, referrer_id, COALESCE(referred_id, '00000000-0000-0000-0000-000000000000'), referral_code, status, created_at FROM referrals WHERE referrer_id = $1`
 	var refs []Referral
-	err := r.db.SelectContext(ctx, &refs, query, userID)
+	err := r.q().SelectContext(ctx, &refs, query, userID)
 	return refs, err
 }
 
 func (r *postgresRepository) FindByReferredID(ctx context.Context, userID uuid.UUID) (*Referral, error) {
 	query := `SELECT id, referrer_id, COALESCE(referred_id, '00000000-0000-0000-0000-000000000000'), referral_code, status, created_at FROM referrals WHERE referred_id = $1`
 	var ref Referral
-	err := r.db.GetContext(ctx, &ref, query, userID)
+	err := r.q().GetContext(ctx, &ref, query, userID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -224,7 +248,7 @@ func (r *postgresRepository) FindByUserID(ctx context.Context, userID uuid.UUID)
 func (r *postgresRepository) FindByUserIDAndType(ctx context.Context, userID uuid.UUID, typ IncentiveType) ([]Incentive, error) {
 	query := `SELECT id, user_id, type, status, amount, currency, metadata, reference_id, expires_at, claimed_at, created_at, updated_at FROM incentives WHERE user_id = $1 AND type = $2`
 	var incentives []Incentive
-	err := r.db.SelectContext(ctx, &incentives, query, userID, typ)
+	err := r.q().SelectContext(ctx, &incentives, query, userID, typ)
 	return incentives, err
 }
 
