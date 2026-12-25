@@ -11,6 +11,8 @@ import (
 var (
 	ErrReferralCodeNotFound    = errors.New("referral code not found")
 	ErrReferralCodeAlreadyUsed = errors.New("referral code already used")
+	ErrInviteeAlreadyReferred  = errors.New("user already used a referral code")
+	ErrDuplicateReferralReward = errors.New("referral reward already issued for invitee")
 	ErrSelfReferral            = errors.New("cannot refer yourself")
 	ErrReferralCodeTaken       = errors.New("referral code is already taken")
 	ErrIncentiveNotFound       = errors.New("incentive not found")
